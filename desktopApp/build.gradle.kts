@@ -61,7 +61,7 @@ compose.desktop {
             packageVersion = (System.getenv("RGPLAYER_VERSION_NAME")
                 ?.removePrefix("v")
                 ?.takeIf { Regex("""^\d+\.\d+\.\d+$""").matches(it) }
-                ?: "1.0.0")
+                ?: "1.1.0")
             description = "RG Player — Local-first modern dark-studio Music Player"
             vendor = "RG Player"
             includeAllModules = true
