@@ -1,70 +1,121 @@
-<div align="center">
-  <img src="assets/brand/rg_player_logo_transparent.png" alt="RG Player Logo" width="110" />
-  <h1>RG Player</h1>
-  <p><strong>A Local-First Cross-Platform Music Player</strong></p>
-  <p>Built with Kotlin Multiplatform &amp; Compose Multiplatform for <strong>Android</strong>, <strong>Windows</strong>, and <strong>macOS</strong></p>
-  <p>
-    <a href="https://github.com/A-Reghabi/RG-Player/actions/workflows/build.yml">
-      <img src="https://github.com/A-Reghabi/RG-Player/actions/workflows/build.yml/badge.svg" alt="Build Status" />
-    </a>
-    <a href="https://github.com/A-Reghabi/RG-Player/releases">
-      <img src="https://img.shields.io/github/v/release/A-Reghabi/RG-Player?include_prereleases&label=Release&color=1D9BF0" alt="Latest Release" />
-    </a>
-    <img src="https://img.shields.io/badge/Platform-Android%20%7C%20Windows%20%7C%20macOS-1D9BF0" alt="Platforms" />
-  </p>
-</div>
+<p align="center">
+  <img src="assets/readme/banner.png" width="100%" alt="RG Player for Android, Windows and macOS">
+</p>
 
----
+<p align="center">
+  <a href="README.fa.md" lang="fa" dir="rtl">فارسی</a> &nbsp; · &nbsp;
+  <a href="#download"><strong>Download</strong></a> &nbsp; · &nbsp;
+  <a href="#screenshots">Screenshots</a> &nbsp; · &nbsp;
+  <a href="#build-from-source">Build from source</a>
+</p>
 
-## Highlights
+<p align="center">
+  <a href="https://github.com/A-Reghabi/RG-Player/releases/latest">
+    <img src="https://img.shields.io/github/v/release/A-Reghabi/RG-Player?label=Latest%20Release&color=1D9BF0&style=for-the-badge" alt="Latest Release">
+  </a>
+  <a href="https://github.com/A-Reghabi/RG-Player/releases">
+    <img src="https://img.shields.io/github/downloads/A-Reghabi/RG-Player/total?label=Downloads&color=0F6CBD&style=for-the-badge" alt="Total Downloads">
+  </a>
+  <a href="https://github.com/A-Reghabi/RG-Player/actions/workflows/build.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/A-Reghabi/RG-Player/build.yml?label=Build&style=for-the-badge" alt="Build Status">
+  </a>
+</p>
 
-| Feature | Details |
-| :--- | :--- |
-| **100% Local Audio · Zero Duplication** | Your songs stay strictly on local storage — never uploaded. Playlists store relational links in SQLite so adding a song to multiple playlists uses **zero extra disk space**. |
-| **Dark Studio UI & Electric Azure** | High-contrast dark interface with **Electric Azure (`#1D9BF0`)** default and a live Settings switch to **Emerald Green (`#1ED760`)**, smooth tab transitions, Windows 11 rounded corners, and custom geometric player controls. |
-| **Turbo 64 GB+ Library Scanner** | Parallel incremental scanning with progressive batch commits, Android MediaStore fast-path, fast `DocumentsContract` SAF traversal, background Foreground Scan Service, and disconnected-folder protection. |
-| **Modern Android 13–16 Media3** | Pinned Home filter chips (`All / Music / Playlists / Folders`), 8-tile Shortcuts grid, `Made for you` local mixes, Profile Drawer, Lock Screen controls, Samsung Now Bar, and Live Media Pill support. |
-| **Folder Browser + Folder-to-Playlist** | Browse & play directly by local folders, convert any folder into a playlist in one tap, and attach **custom playlist covers** (persisted in SQLite and synced across devices). |
-| **Dual-Layer Queue & Smart Search** | Swipe left or right on any song to add to **Next in Queue**, always playing ahead of `Next from: <Playlist>`, even with Shuffle on. Multi-word cross-field search with Persian/Arabic character normalization (`ی/ي`, `ک/ك`). |
-| **Manual-Approval & Batch Tag Fixer** | Look up tags & covers (iTunes, MusicBrainz, Cover Art Archive, Deezer) per-track or in bulk with **confidence guardrails**, automatic **website URL/watermark cleaner**, and backup-verified tag writing into ID3 / FLAC / M4A / OGG files. |
-| **Offline Synced Lyrics** | Downloads synced `.lrc` & plain lyrics from **LRCLIB**, stores them in SQLite for offline use, supports tap-to-seek and manual editing. |
-| **Local Smart Radio & Autoplay** | 100% offline next-track engine combining on-device BPM, RMS energy, spectral brightness, Camelot harmonic key compatibility, genre affinity, and playlist co-occurrence. |
-| **Credential-Free Cross-Device Sync** | Sync playlists, deletions, custom covers, lyrics, and track hashes via **Google Drive (OAuth2 PKCE)** or portable **`.rgplayer`** archives (strictly metadata & artwork — never audio bytes or auth tokens). |
+<h1 align="center">Turn your music folder into an offline radio station</h1>
 
----
+<p align="center">
+  RG Player plays the music on your device. Pick a song and let Smart Radio choose the next one<br>
+  based on tempo, key and the songs you put together in playlists. No account required.
+</p>
 
-## Automated Releases (GitHub Actions)
+## Download
 
-Every push to `main` and every version tag (`v*.*.*`) runs [`.github/workflows/build.yml`](.github/workflows/build.yml):
+All links below always point to the **latest release** automatically — you can share any link directly and it will keep serving the newest version.
 
-- **Unit Tests** (`:shared:desktopTest`)
-- **Android APKs (3 ABI builds)**:
-  - `RG-Player-<version>-android-universal.apk` (all devices)
-  - `RG-Player-<version>-android-arm64-v8a.apk` (modern 64-bit ARM devices — smallest & fastest)
-  - `RG-Player-<version>-android-armeabi-v7a.apk` (32-bit ARM devices)
-- **Windows Installers & Portable ZIP** (`RG-Player-<version>-windows-setup.exe`, `.msi`, and zero-install `windows-portable.zip` with bundled JRE)
-- **GitHub Releases**: Pushing a tag like `v1.0.0` automatically creates a GitHub Release with all Android & Windows downloads attached.
+| Platform | Variant | Direct Download (Always Latest) | Notes |
+| :--- | :--- | :---: | :--- |
+| **Android** (8.0+) | **Universal APK** | [![Universal APK](https://img.shields.io/badge/Download-Universal_APK-1D9BF0?style=for-the-badge&logo=android&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-android-universal.apk) | Recommended if unsure — works on all devices |
+| **Android** (8.0+) | **ARM64 (`arm64-v8a`)** | [![ARM64 APK](https://img.shields.io/badge/Download-ARM64_APK-157DC4?style=for-the-badge&logo=android&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-android-arm64-v8a.apk) | Modern 64-bit phones — smallest & fastest |
+| **Android** (8.0+) | **ARMv7 (`armeabi-v7a`)** | [![ARMv7 APK](https://img.shields.io/badge/Download-ARMv7_APK-157DC4?style=for-the-badge&logo=android&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-android-armeabi-v7a.apk) | Older 32-bit Android devices |
+| **Windows** (10/11) | **Setup (`.exe`)** | [![Windows EXE](https://img.shields.io/badge/Download-Setup_EXE-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-setup.exe) | Standard Windows installer with shortcuts |
+| **Windows** (10/11) | **MSI Installer (`.msi`)** | [![Windows MSI](https://img.shields.io/badge/Download-Installer_MSI-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-setup.msi) | Windows Installer package |
+| **Windows** (10/11) | **Portable (`.zip`)** | [![Windows Portable](https://img.shields.io/badge/Download-Portable_ZIP-102A46?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-portable.zip) | No installation — extract & run `RG Player.exe` |
+| **macOS** | **Source Build** | [![Build on macOS](https://img.shields.io/badge/Run-From_Source-2A2A2A?style=for-the-badge&logo=apple&logoColor=white)](#build-from-source) | Run via Gradle (`sh ./gradlew :desktopApp:run`) |
 
----
+<p align="center">
+  Looking for older versions or versioned filenames? Browse <a href="https://github.com/A-Reghabi/RG-Player/releases">all releases</a>.
+</p>
 
-## Local Build Commands
+## Screenshots
 
-### Prerequisites
-- JDK 21+
-- Android SDK 35 (`ANDROID_HOME` or `local.properties`)
+### Desktop (Windows & macOS)
+
+[![RG Player desktop home screen with sample playlists, recently added tracks and Blue Hour playing](assets/readme/desktop.png)](assets/readme/desktop.png)
+
+### Android (UI Previews)
+
+<p align="center">
+  <a href="assets/readme/android-home.png"><img src="assets/readme/android-home.png" width="31%" alt="RG Player Android Home preview"></a>
+  &nbsp;
+  <a href="assets/readme/android-playing.png"><img src="assets/readme/android-playing.png" width="31%" alt="RG Player Android Now Playing preview"></a>
+  &nbsp;
+  <a href="assets/readme/android-search.png"><img src="assets/readme/android-search.png" width="31%" alt="RG Player Android Search preview"></a>
+</p>
+
+<p align="center"><sub>Android UI previews rendered from the app's Compose UI with sample data (Home, Now Playing &amp; Search).</sub></p>
+
+## Play your first song
+
+On the home screen, choose **Scan Music Folder** on Android or **Add Music Folder** on desktop. Select a folder and play a track. You can turn the whole folder into a playlist, give it a cover and reuse songs in other playlists without copying the audio files.
+
+## What plays next?
+
+Swipe two songs into the queue while a playlist is on shuffle. RG Player plays your picks in order, then returns to the playlist. When the playlist ends, Smart Radio can keep playing music from your library, even in airplane mode.
+
+| While you listen | Try this |
+| --- | --- |
+| Find a song | Type part of the title and the artist together. Persian search finds <span dir="rtl">کیهان</span> even if the tag says <span dir="rtl">كيهان</span>. |
+| Replay a verse | Tap a line in synced lyrics to jump to it. Fetch lyrics from LRCLIB once and read them offline, or add your own. |
+| Fix album details | Review suggested tags and cover art for one track or a batch before writing changes to your files. |
+| Control playback on desktop | Press <kbd>Space</kbd> to pause or resume. Hold <kbd>Ctrl</kbd> or <kbd>⌘</kbd> and press <kbd>←</kbd> or <kbd>→</kbd> to change tracks. |
+
+## Take your playlists with you
+
+Export a `.rgplayer` backup on one device and import it on the other. It carries playlists, artwork, track details and saved lyrics — without exporting any account tokens. **Copy the audio files separately** and scan them on the second device. RG Player matches tracks by file content, even when the folder names differ.
+
+Playback and local backups work offline. Online lyrics and tag searches need internet access. Optional Google Drive sync requires a Google OAuth client ID and sign-in.
+
+## Build from source
+
+RG Player uses Kotlin Multiplatform and Compose Multiplatform. Install JDK 21 and Android SDK Platform 35. Set `ANDROID_HOME` or add `sdk.dir` to `local.properties`.
+
+Run these commands from the repository root. On macOS, use `sh ./gradlew` in place of `.\gradlew.bat`.
 
 ```powershell
-# Run shared unit tests
-.\gradlew.bat :shared:desktopTest
-
-# Build Android Release & Debug APKs
-.\gradlew.bat :androidApp:assembleRelease
-.\gradlew.bat :androidApp:assembleDebug
-
-# Run Desktop app (Windows / macOS)
+# Launch the desktop player
 .\gradlew.bat :desktopApp:run
 
-# Package native Windows / macOS installers
+# Build a debug APK
+.\gradlew.bat :androidApp:assembleDebug
+
+# Run the shared tests
+.\gradlew.bat :shared:desktopTest
+```
+
+<details>
+<summary>Package a release</summary>
+
+```powershell
+.\gradlew.bat :androidApp:assembleRelease
 .\gradlew.bat :desktopApp:createDistributable
 .\gradlew.bat :desktopApp:packageDistributionForCurrentOS
 ```
+
+The [build workflow](.github/workflows/build.yml) runs the shared tests before packaging Android and Windows. Pushing a version tag such as `v1.0.0` automatically publishes both versioned and stable-name assets to GitHub Releases so every download link in this README stays up to date.
+
+</details>
+
+<p align="center">
+  <a href="https://github.com/A-Reghabi/RG-Player/issues">Report a bug or suggest a feature</a> &nbsp; · &nbsp;
+  <a href="https://github.com/A-Reghabi/RG-Player/actions/workflows/build.yml">Build history</a>
+</p>

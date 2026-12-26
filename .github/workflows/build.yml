@@ -98,6 +98,10 @@ jobs:
           cp androidApp/build/outputs/apk/release/*universal*.apk "dist-android/RG-Player-${VER}-android-universal.apk"
           cp androidApp/build/outputs/apk/release/*arm64-v8a*.apk "dist-android/RG-Player-${VER}-android-arm64-v8a.apk"
           cp androidApp/build/outputs/apk/release/*armeabi-v7a*.apk "dist-android/RG-Player-${VER}-android-armeabi-v7a.apk"
+          # Stable unversioned copies for permanent /releases/latest/download/ links
+          cp "dist-android/RG-Player-${VER}-android-universal.apk" "dist-android/RG-Player-android-universal.apk"
+          cp "dist-android/RG-Player-${VER}-android-arm64-v8a.apk" "dist-android/RG-Player-android-arm64-v8a.apk"
+          cp "dist-android/RG-Player-${VER}-android-armeabi-v7a.apk" "dist-android/RG-Player-android-armeabi-v7a.apk"
           ls -lh dist-android
 
       - name: Upload Android APK artifacts
@@ -138,13 +142,20 @@ jobs:
           $appDir = "desktopApp\build\compose\binaries\main\app\RG Player"
           if (Test-Path $appDir) {
             Compress-Archive -Path "$appDir\*" -DestinationPath "dist-windows\RG-Player-$ver-windows-portable.zip" -Force
+            Copy-Item "dist-windows\RG-Player-$ver-windows-portable.zip" "dist-windows\RG-Player-windows-portable.zip" -Force
           }
 
           Get-ChildItem -Path "desktopApp\build\compose\binaries\main\msi" -Filter "*.msi" -ErrorAction SilentlyContinue |
-            ForEach-Object { Copy-Item $_.FullName "dist-windows\RG-Player-$ver-windows-setup.msi" -Force }
+            ForEach-Object {
+              Copy-Item $_.FullName "dist-windows\RG-Player-$ver-windows-setup.msi" -Force
+              Copy-Item $_.FullName "dist-windows\RG-Player-windows-setup.msi" -Force
+            }
 
           Get-ChildItem -Path "desktopApp\build\compose\binaries\main\exe" -Filter "*.exe" -ErrorAction SilentlyContinue |
-            ForEach-Object { Copy-Item $_.FullName "dist-windows\RG-Player-$ver-windows-setup.exe" -Force }
+            ForEach-Object {
+              Copy-Item $_.FullName "dist-windows\RG-Player-$ver-windows-setup.exe" -Force
+              Copy-Item $_.FullName "dist-windows\RG-Player-windows-setup.exe" -Force
+            }
 
           Get-ChildItem dist-windows | Format-Table Name, Length
 
