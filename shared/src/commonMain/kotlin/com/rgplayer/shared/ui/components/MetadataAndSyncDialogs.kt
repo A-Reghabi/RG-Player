@@ -98,6 +98,8 @@ import com.rgplayer.shared.model.Track
 import com.rgplayer.shared.ui.theme.RgPlayerColors
 import com.rgplayer.shared.ui.theme.RgPlayerDimens
 import com.rgplayer.shared.ui.util.decodeImageBitmap
+import com.rgplayer.shared.update.UpdateCheckState
+import com.rgplayer.shared.update.UpdateCheckStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1073,6 +1075,8 @@ fun SyncAndBackupDialog(
     onSelectAccentTheme: ((AccentTheme) -> Unit)? = null,
     watermarkedTrackCount: Int = 0,
     onCleanWebsiteWatermarks: (() -> Unit)? = null,
+    updateCheckState: UpdateCheckState = UpdateCheckState(),
+    onCheckUpdates: (() -> Unit)? = null,
 ) {
     var clientIdInput by remember(googleClientId) { mutableStateOf(googleClientId.orEmpty()) }
     val isDriveConnected = !syncStatus.accountEmail.isNullOrBlank()
@@ -1815,6 +1819,35 @@ fun SyncAndBackupDialog(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
+                                if (onCheckUpdates != null) {
+                                    OutlinedButton(
+                                        onClick = onCheckUpdates,
+                                        enabled = updateCheckState.status != UpdateCheckStatus.CHECKING,
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = RgPlayerColors.BrightAccent,
+                                        ),
+                                    ) {
+                                        if (updateCheckState.status == UpdateCheckStatus.CHECKING) {
+                                            CircularProgressIndicator(
+                                                color = RgPlayerColors.BrightAccent,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Checking…", fontWeight = FontWeight.SemiBold)
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Check Updates", fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
                                 OutlinedButton(
                                     onClick = { runCatching { uriHandler.openUri(RgPlayerAppInfo.GITHUB_REPO_URL) } },
                                     shape = RoundedCornerShape(999.dp),
@@ -1830,6 +1863,99 @@ fun SyncAndBackupDialog(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     Text("Repository", fontWeight = FontWeight.SemiBold)
                                 }
+                            }
+
+                            when (updateCheckState.status) {
+                                UpdateCheckStatus.UP_TO_DATE -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = RgPlayerColors.BrightAccent.copy(alpha = 0.12f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "You're up to date (v${updateCheckState.currentVersion}).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = RgPlayerColors.BrightAccent,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
+                                UpdateCheckStatus.UPDATE_AVAILABLE -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = RgPlayerColors.BrightAccent.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, RgPlayerColors.BrightAccent.copy(alpha = 0.6f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                text = "New version available: v${updateCheckState.latestVersion}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = RgPlayerColors.EssentialBase,
+                                            )
+                                            if (updateCheckState.releaseNotes.isNotBlank()) {
+                                                Text(
+                                                    text = updateCheckState.releaseNotes,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = RgPlayerColors.EssentialSecondary,
+                                                    maxLines = 4,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        runCatching { uriHandler.openUri(updateCheckState.directDownloadUrl) }
+                                                    },
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = RgPlayerColors.BrightAccent,
+                                                        contentColor = RgPlayerColors.OnBrightAccent,
+                                                    ),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Download,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Download Update", fontWeight = FontWeight.Bold)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        runCatching { uriHandler.openUri(updateCheckState.releaseUrl) }
+                                                    },
+                                                    shape = RoundedCornerShape(999.dp),
+                                                ) {
+                                                    Text("View Release")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                UpdateCheckStatus.ERROR -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = RgPlayerColors.Warning.copy(alpha = 0.14f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = updateCheckState.errorMessage ?: "Unable to check for updates.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RgPlayerColors.EssentialBase,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        )
+                                    }
+                                }
+                                else -> Unit
                             }
                         }
                     }

@@ -167,6 +167,7 @@ import kotlinx.coroutines.flow.StateFlow
 import com.rgplayer.shared.ui.theme.RgPlayerColors
 import com.rgplayer.shared.ui.theme.RgPlayerDimens
 import com.rgplayer.shared.ui.util.formatDuration
+import com.rgplayer.shared.update.UpdatePlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1009,6 +1010,16 @@ fun DesktopShell(
             onSelectAccentTheme = store::setAccentTheme,
             watermarkedTrackCount = store.getWatermarkedTrackCount(),
             onCleanWebsiteWatermarks = { store.cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles = true) },
+            updateCheckState = uiState.updateCheckState,
+            onCheckUpdates = {
+                val os = System.getProperty("os.name").orEmpty().lowercase()
+                val platform = when {
+                    os.contains("win") -> UpdatePlatform.WINDOWS
+                    os.contains("mac") -> UpdatePlatform.MACOS
+                    else -> UpdatePlatform.LINUX
+                }
+                store.checkForUpdates(platform)
+            },
         )
     }
 }

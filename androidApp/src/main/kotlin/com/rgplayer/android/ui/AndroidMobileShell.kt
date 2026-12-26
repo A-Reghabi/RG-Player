@@ -1,5 +1,6 @@
 package com.rgplayer.android.ui
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -71,6 +72,7 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -182,6 +184,8 @@ import com.rgplayer.shared.ui.components.SyncedLyricsContent
 import com.rgplayer.shared.ui.components.TrackArtwork
 import com.rgplayer.shared.ui.theme.RgPlayerColors
 import com.rgplayer.shared.ui.theme.RgPlayerDimens
+import com.rgplayer.shared.update.UpdateCheckStatus
+import com.rgplayer.shared.update.UpdatePlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -353,7 +357,7 @@ fun AndroidMobileShell(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !showNowPlaying,
+        gesturesEnabled = !showNowPlaying && !showSettingsSheet,
         scrimColor = Color(0xB3000000),
         drawerContent = {
             ModalDrawerSheet(
@@ -697,7 +701,48 @@ fun AndroidMobileShell(
             }
         }
 
-        // Full-Screen Full-Screen Permission Rationale Onboarding Overlay
+        // Full-Screen Settings Screen (non-draggable — scrolling down will NEVER accidentally dismiss Settings!)
+        AnimatedVisibility(
+            visible = showSettingsSheet,
+            enter = slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(190)) { it / 4 } + fadeOut(tween(150)),
+        ) {
+            AndroidSettingsSheetContent(
+                uiState = uiState,
+                hasAudioPermission = hasAudioPermission,
+                hasNotificationPermission = hasNotificationPermission,
+                hasBluetoothPermission = hasBluetoothPermission,
+                watermarkedCount = store.getWatermarkedTrackCount(),
+                onSelectAccentTheme = { store.setAccentTheme(it) },
+                onRequestNotificationPermission = onRequestNotificationPermission,
+                onOpenNotificationSettings = onOpenNotificationSettings,
+                onRequestAudioPermission = onRequestAudioPermission,
+                onRequestBluetoothPermission = onRequestBluetoothPermission,
+                onOpenAppSystemSettings = onOpenAppSystemSettings,
+                onReviewPermissions = {
+                    showSettingsSheet = false
+                    forceShowPermissionOnboarding = true
+                },
+                onPickMusicFolder = onPickMusicFolder,
+                onAddMediaStore = onAddMediaStore,
+                onRescanLibrary = { store.rescanLibrary() },
+                onToggleSmartAutoplay = { store.toggleSmartAutoplay() },
+                onAnalyzeAudio = { store.analyzeMissingAudioFeatures() },
+                onCleanWatermarks = { store.cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles = true) },
+                onOpenBatchFixer = {
+                    showSettingsSheet = false
+                    store.openBatchMetadataFixer()
+                },
+                onOpenSyncAndBackup = {
+                    showSettingsSheet = false
+                    showSyncDialog = true
+                },
+                onCheckUpdates = { store.checkForUpdates(detectAndroidUpdatePlatform()) },
+                onClose = { showSettingsSheet = false },
+            )
+        }
+
+        // Full-Screen Permission Rationale Onboarding Overlay
         AnimatedVisibility(
             visible = showPermissionOnboarding,
             enter = fadeIn(),
@@ -771,51 +816,6 @@ fun AndroidMobileShell(
                     },
                 )
             }
-        }
-    }
-
-    // Settings & Privacy Bottom Sheet (modern Settings launched from Profile Drawer)
-    if (showSettingsSheet) {
-        val settingsSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { showSettingsSheet = false },
-            sheetState = settingsSheetState,
-            containerColor = RgPlayerColors.BackgroundElevated,
-            contentColor = RgPlayerColors.EssentialBase,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-        ) {
-            AndroidSettingsSheetContent(
-                uiState = uiState,
-                hasAudioPermission = hasAudioPermission,
-                hasNotificationPermission = hasNotificationPermission,
-                hasBluetoothPermission = hasBluetoothPermission,
-                watermarkedCount = store.getWatermarkedTrackCount(),
-                onSelectAccentTheme = { store.setAccentTheme(it) },
-                onRequestNotificationPermission = onRequestNotificationPermission,
-                onOpenNotificationSettings = onOpenNotificationSettings,
-                onRequestAudioPermission = onRequestAudioPermission,
-                onRequestBluetoothPermission = onRequestBluetoothPermission,
-                onOpenAppSystemSettings = onOpenAppSystemSettings,
-                onReviewPermissions = {
-                    showSettingsSheet = false
-                    forceShowPermissionOnboarding = true
-                },
-                onPickMusicFolder = onPickMusicFolder,
-                onAddMediaStore = onAddMediaStore,
-                onRescanLibrary = { store.rescanLibrary() },
-                onToggleSmartAutoplay = { store.toggleSmartAutoplay() },
-                onAnalyzeAudio = { store.analyzeMissingAudioFeatures() },
-                onCleanWatermarks = { store.cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles = true) },
-                onOpenBatchFixer = {
-                    showSettingsSheet = false
-                    store.openBatchMetadataFixer()
-                },
-                onOpenSyncAndBackup = {
-                    showSettingsSheet = false
-                    showSyncDialog = true
-                },
-                onClose = { showSettingsSheet = false },
-            )
         }
     }
 
@@ -992,6 +992,8 @@ fun AndroidMobileShell(
             onSelectAccentTheme = { store.setAccentTheme(it) },
             watermarkedTrackCount = store.getWatermarkedTrackCount(),
             onCleanWebsiteWatermarks = { store.cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles = true) },
+            updateCheckState = uiState.updateCheckState,
+            onCheckUpdates = { store.checkForUpdates(detectAndroidUpdatePlatform()) },
         )
     }
 }
@@ -5197,6 +5199,15 @@ private fun DrawerMenuItem(
     }
 }
 
+private fun detectAndroidUpdatePlatform(): UpdatePlatform {
+    val abis = Build.SUPPORTED_ABIS.orEmpty().map { it.lowercase() }
+    return when {
+        "arm64-v8a" in abis -> UpdatePlatform.ANDROID_ARM64
+        "armeabi-v7a" in abis -> UpdatePlatform.ANDROID_ARMV7
+        else -> UpdatePlatform.ANDROID_UNIVERSAL
+    }
+}
+
 @Composable
 private fun AndroidSettingsSheetContent(
     uiState: RgPlayerUiState,
@@ -5219,37 +5230,49 @@ private fun AndroidSettingsSheetContent(
     onCleanWatermarks: () -> Unit,
     onOpenBatchFixer: () -> Unit,
     onOpenSyncAndBackup: () -> Unit,
+    onCheckUpdates: () -> Unit,
     onClose: () -> Unit,
 ) {
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 24.dp),
+            .fillMaxSize()
+            .background(RgPlayerColors.BackgroundElevated)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
+        // Pinned top header with Back button (scrolling content below never closes Settings)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
+            IconButton(onClick = onClose) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = RgPlayerColors.EssentialBase,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
             Text(
                 text = "Settings",
                 color = RgPlayerColors.EssentialBase,
-                fontSize = 22.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onClose) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close settings",
-                    tint = RgPlayerColors.EssentialSecondary,
-                )
-            }
         }
+        HorizontalDivider(color = RgPlayerColors.Divider)
 
-        Spacer(Modifier.height(8.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(top = 14.dp, bottom = 32.dp),
+        ) {
 
         // 1. Appearance / Accent Theme
         SettingsSectionHeader("Appearance")
@@ -5690,24 +5713,147 @@ private fun AndroidSettingsSheetContent(
                     )
                 }
 
-                OutlinedButton(
-                    onClick = { runCatching { uriHandler.openUri(RgPlayerAppInfo.GITHUB_REPO_URL) } },
-                    shape = CircleShape,
+                val updateState = uiState.updateCheckState
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Repository • ${RgPlayerAppInfo.GITHUB_OWNER}/${RgPlayerAppInfo.GITHUB_REPO_NAME}",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    OutlinedButton(
+                        onClick = onCheckUpdates,
+                        enabled = updateState.status != UpdateCheckStatus.CHECKING,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        if (updateState.status == UpdateCheckStatus.CHECKING) {
+                            CircularProgressIndicator(
+                                color = RgPlayerColors.BrightAccent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Checking…", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = RgPlayerColors.BrightAccent,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text("Check Updates", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { runCatching { uriHandler.openUri(RgPlayerAppInfo.GITHUB_REPO_URL) } },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text("Repository", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+
+                when (updateState.status) {
+                    UpdateCheckStatus.UP_TO_DATE -> {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = RgPlayerColors.BrightAccent.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "You're up to date (v${updateState.currentVersion}).",
+                                color = RgPlayerColors.BrightAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                    UpdateCheckStatus.UPDATE_AVAILABLE -> {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = RgPlayerColors.BrightAccent.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, RgPlayerColors.BrightAccent.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "New version available: v${updateState.latestVersion}",
+                                    color = RgPlayerColors.EssentialBase,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                if (updateState.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = updateState.releaseNotes,
+                                        color = RgPlayerColors.EssentialSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Button(
+                                        onClick = { runCatching { uriHandler.openUri(updateState.directDownloadUrl) } },
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = RgPlayerColors.BrightAccent,
+                                            contentColor = RgPlayerColors.OnBrightAccent,
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Download,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Download Update", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { runCatching { uriHandler.openUri(updateState.releaseUrl) } },
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    ) {
+                                        Text("Details", fontSize = 12.sp, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    UpdateCheckStatus.ERROR -> {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = RgPlayerColors.Warning.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = updateState.errorMessage ?: "Unable to check for updates.",
+                                color = RgPlayerColors.EssentialBase,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                    else -> Unit
                 }
             }
+        }
         }
     }
 }

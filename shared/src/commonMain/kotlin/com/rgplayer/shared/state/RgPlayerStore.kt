@@ -15,6 +15,10 @@ import com.rgplayer.shared.sync.GoogleDriveSyncService
 import com.rgplayer.shared.sync.LocalBackupManager
 import com.rgplayer.shared.ui.components.ArtworkBitmapCache
 import com.rgplayer.shared.ui.theme.RgPlayerColors
+import com.rgplayer.shared.update.UpdateCheckState
+import com.rgplayer.shared.update.UpdateCheckStatus
+import com.rgplayer.shared.update.UpdateCheckerService
+import com.rgplayer.shared.update.UpdatePlatform
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -59,6 +63,7 @@ data class RgPlayerUiState(
     val accentTheme: AccentTheme = AccentTheme.RG_BLUE,
     val batchMetadataState: BatchMetadataState = BatchMetadataState(),
     val onboardingDismissed: Boolean = false,
+    val updateCheckState: UpdateCheckState = UpdateCheckState(),
 )
 
 class RgPlayerStore(
@@ -69,6 +74,7 @@ class RgPlayerStore(
     val metadataService: MetadataLookupService = MetadataLookupService(),
     val lyricsService: LrclibService = LrclibService(),
     val googleDriveSyncService: GoogleDriveSyncService = GoogleDriveSyncService(),
+    val updateCheckerService: UpdateCheckerService = UpdateCheckerService(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lyricsRequestGeneration = AtomicLong(0L)
@@ -1497,6 +1503,34 @@ class RgPlayerStore(
         }
     }
 
+    fun checkForUpdates(platform: UpdatePlatform) {
+        if (_uiState.value.updateCheckState.status == UpdateCheckStatus.CHECKING) return
+        scope.launch {
+            _uiState.update {
+                it.copy(
+                    updateCheckState = it.updateCheckState.copy(
+                        status = UpdateCheckStatus.CHECKING,
+                        errorMessage = null,
+                    ),
+                )
+            }
+            val result = updateCheckerService.checkLatestRelease(
+                currentVersion = RgPlayerAppInfo.VERSION_NAME,
+                platform = platform,
+            )
+            _uiState.update { it.copy(updateCheckState = result) }
+            when (result.status) {
+                UpdateCheckStatus.UPDATE_AVAILABLE ->
+                    showSnackbar("New version available: v${result.latestVersion}")
+                UpdateCheckStatus.UP_TO_DATE ->
+                    showSnackbar("You're up to date (v${result.currentVersion})")
+                UpdateCheckStatus.ERROR ->
+                    showSnackbar(result.errorMessage ?: "Could not check for updates")
+                else -> Unit
+            }
+        }
+    }
+
     fun showSnackbar(message: String) {
         _uiState.update { it.copy(snackbarMessage = message) }
     }
@@ -1573,6 +1607,7 @@ class RgPlayerStore(
         metadataService.close()
         lyricsService.close()
         googleDriveSyncService.close()
+        updateCheckerService.close()
         repository.db.close()
         scope.cancel()
     }

@@ -20,6 +20,9 @@ import com.rgplayer.shared.search.TrackSearchEngine
 import com.rgplayer.shared.state.RgPlayerStore
 import com.rgplayer.shared.sync.GoogleDriveSyncService
 import com.rgplayer.shared.sync.LocalBackupManager
+import com.rgplayer.shared.update.GitHubReleaseAsset
+import com.rgplayer.shared.update.UpdateCheckerService
+import com.rgplayer.shared.update.UpdatePlatform
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1276,5 +1279,30 @@ class CoreEngineTests {
         } finally {
             db.close()
         }
+    }
+
+    // 19. UpdateCheckerService semantic version comparison & platform-specific direct download resolution
+    @Test
+    fun updateCheckerComparesVersionsNumericallyAndSelectsPlatformAsset() {
+        assertTrue(UpdateCheckerService.isNewerVersion("1.0.0", "1.0.1"))
+        assertTrue(UpdateCheckerService.isNewerVersion("1.0.0", "v1.1.0"))
+        assertTrue(UpdateCheckerService.isNewerVersion("1.2.0", "1.10.0"))
+        assertTrue(UpdateCheckerService.isNewerVersion("1.9.9", "2.0.0"))
+        assertFalse(UpdateCheckerService.isNewerVersion("1.0.0", "v1.0.0"))
+        assertFalse(UpdateCheckerService.isNewerVersion("1.2.0", "1.1.9"))
+
+        val assets = listOf(
+            GitHubReleaseAsset("RG-Player-android-arm64-v8a.apk", "https://example.com/arm64.apk"),
+            GitHubReleaseAsset("RG-Player-android-armeabi-v7a.apk", "https://example.com/armv7.apk"),
+            GitHubReleaseAsset("RG-Player-android-universal.apk", "https://example.com/universal.apk"),
+            GitHubReleaseAsset("RG-Player-windows-setup.exe", "https://example.com/setup.exe"),
+        )
+        val fallback = "https://github.com/A-Reghabi/RG-Player/releases/latest"
+
+        assertEquals("https://example.com/arm64.apk", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.ANDROID_ARM64, fallback))
+        assertEquals("https://example.com/armv7.apk", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.ANDROID_ARMV7, fallback))
+        assertEquals("https://example.com/universal.apk", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.ANDROID_UNIVERSAL, fallback))
+        assertEquals("https://example.com/setup.exe", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.WINDOWS, fallback))
+        assertEquals(fallback, UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.MACOS, fallback))
     }
 }
