@@ -7,7 +7,6 @@ build/
 local.properties
 reference/
 test_music/
-docs/
 *.apk
 *.aab
 *.msi

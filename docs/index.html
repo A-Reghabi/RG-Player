@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RG Player — Local-First Cross-Platform Music Player</title>
+  <meta name="description" content="RG Player is an open-source, local-first cross-platform music player for Android, Windows, and macOS with smart offline radio, synced lyrics, and optional private Google Drive library sync." />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b111a;
+      --card: #121c2a;
+      --line: #23344a;
+      --ink: #f3f7fc;
+      --muted: #a6b7ca;
+      --accent: #1D9BF0;
+      --accent-hover: #4bb0f5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #102a46 0%, var(--bg) 52%);
+      color: var(--ink);
+      line-height: 1.6;
+    }
+    .wrap { max-width: 900px; margin: 0 auto; padding: 48px 20px 64px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; padding-bottom: 24px; border-bottom: 1px solid var(--line);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 20px; text-decoration: none; color: var(--ink); }
+    nav { display: flex; gap: 18px; flex-wrap: wrap; }
+    nav a { color: var(--muted); text-decoration: none; font-size: 14px; font-weight: 600; }
+    nav a:hover { color: var(--ink); }
+    .hero { padding: 48px 0 32px; }
+    h1 { font-size: clamp(32px, 5vw, 48px); line-height: 1.12; margin: 0 0 16px; letter-spacing: -0.03em; }
+    .lead { font-size: 17px; color: var(--muted); max-width: 660px; margin: 0 0 28px; }
+    .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+    .btn {
+      display: inline-block; padding: 12px 22px; border-radius: 999px;
+      font-weight: 700; text-decoration: none; font-size: 14px;
+    }
+    .btn-primary { background: var(--accent); color: #021423; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary { border: 1px solid var(--line); color: var(--ink); background: var(--card); }
+    .btn-secondary:hover { border-color: var(--accent); }
+    .grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px; margin-top: 32px;
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--line);
+      border-radius: 14px; padding: 20px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 16px; color: var(--ink); }
+    .card p { margin: 0; font-size: 14px; color: var(--muted); }
+    footer {
+      margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line);
+      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      font-size: 13px; color: var(--muted);
+    }
+    footer a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="./">
+        <span>RG Player</span>
+      </a>
+      <nav>
+        <a href="https://github.com/A-Reghabi/RG-Player/releases/latest">Download</a>
+        <a href="https://github.com/A-Reghabi/RG-Player">GitHub</a>
+        <a href="./privacy.html">Privacy Policy</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <h1>Your music folder, turned into a private offline player.</h1>
+      <p class="lead">
+        RG Player is an open-source, local-first music player built with Kotlin Multiplatform &amp; Compose for Android, Windows, and macOS.
+        Your audio files stay strictly on your own devices — no accounts, no tracking, no audio uploads.
+      </p>
+      <div class="cta">
+        <a class="btn btn-primary" href="https://github.com/A-Reghabi/RG-Player/releases/latest">Download Latest Release</a>
+        <a class="btn btn-secondary" href="https://github.com/A-Reghabi/RG-Player">View Source on GitHub</a>
+      </div>
+    </section>
+
+    <section class="grid">
+      <div class="card">
+        <h3>100% Local Audio</h3>
+        <p>Zero file duplication across playlists, folder-to-playlist conversion, and turbo incremental scanning for large 64 GB+ libraries.</p>
+      </div>
+      <div class="card">
+        <h3>Offline Smart Radio</h3>
+        <p>On-device BPM, energy, harmonic key, and playlist affinity recommendations that work even in airplane mode.</p>
+      </div>
+      <div class="card">
+        <h3>Private Cross-Device Sync</h3>
+        <p>Optionally sync playlists, covers, and lyrics via your own Google Drive hidden app folder (<code>drive.appdata</code>) or any local Sync Folder.</p>
+      </div>
+    </section>
+
+    <footer>
+      <span>© RG Player · Created by <a href="https://github.com/A-Reghabi">@A-Reghabi</a></span>
+      <span><a href="./privacy.html">Privacy Policy</a> · <a href="https://github.com/A-Reghabi/RG-Player/issues">Support</a></span>
+    </footer>
+  </div>
+</body>
+</html>
