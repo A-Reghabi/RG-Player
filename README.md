@@ -117,5 +117,6 @@ The [build workflow](.github/workflows/build.yml) runs the shared tests before p
 
 <p align="center">
   <a href="https://github.com/A-Reghabi/RG-Player/issues">Report a bug or suggest a feature</a> &nbsp; · &nbsp;
-  <a href="https://github.com/A-Reghabi/RG-Player/actions/workflows/build.yml">Build history</a>
+  <a href="https://github.com/A-Reghabi/RG-Player/actions/workflows/build.yml">Build history</a> &nbsp; · &nbsp;
+  Built with <strong>Google Antigravity</strong>
 </p>

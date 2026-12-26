@@ -1077,9 +1077,18 @@ fun SyncAndBackupDialog(
     onCleanWebsiteWatermarks: (() -> Unit)? = null,
     updateCheckState: UpdateCheckState = UpdateCheckState(),
     onCheckUpdates: (() -> Unit)? = null,
+    hasBuiltInGoogleClientId: Boolean = false,
+    syncFolderName: String? = null,
+    syncFolderLastSyncedAt: Long? = null,
+    isFolderSyncing: Boolean = false,
+    onChooseSyncFolder: (() -> Unit)? = null,
+    onSyncFolderNow: (() -> Unit)? = null,
+    onDisconnectSyncFolder: (() -> Unit)? = null,
 ) {
     var clientIdInput by remember(googleClientId) { mutableStateOf(googleClientId.orEmpty()) }
     val isDriveConnected = !syncStatus.accountEmail.isNullOrBlank()
+    val hasAnyGoogleClientId = hasBuiltInGoogleClientId || !googleClientId.isNullOrBlank()
+    var showAdvancedOAuth by remember(hasAnyGoogleClientId) { mutableStateOf(!hasAnyGoogleClientId) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1542,6 +1551,123 @@ fun SyncAndBackupDialog(
                         }
                     }
 
+                    // Section 2B: Zero-Login Auto-Sync Folder (Google Drive Desktop, Syncthing, OneDrive, Dropbox)
+                    if (onChooseSyncFolder != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = RgPlayerColors.BackgroundBase,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = RgPlayerColors.BrightAccent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = "Auto-Sync Folder (No Sign-In Needed)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = RgPlayerColors.EssentialBase,
+                                    )
+                                }
+                                Text(
+                                    text = "Pick any folder synced by Google Drive Desktop, Syncthing, OneDrive, Dropbox, or iCloud. RG Player merges & updates rgplayer-sync.rgplayer automatically with zero login.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = RgPlayerColors.EssentialSecondary,
+                                )
+                                if (!syncFolderName.isNullOrBlank()) {
+                                    Text(
+                                        text = "Linked folder: $syncFolderName • Last synced: ${formatSyncTimestamp(syncFolderLastSyncedAt)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = RgPlayerColors.BrightAccent,
+                                    )
+                                }
+                                if (isFolderSyncing) {
+                                    LinearProgressIndicator(
+                                        color = RgPlayerColors.BrightAccent,
+                                        trackColor = RgPlayerColors.BackgroundElevatedHighlight,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(999.dp)),
+                                    )
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    if (syncFolderName.isNullOrBlank()) {
+                                        Button(
+                                            onClick = onChooseSyncFolder,
+                                            enabled = !isFolderSyncing,
+                                            shape = RoundedCornerShape(999.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = RgPlayerColors.BrightAccent,
+                                                contentColor = RgPlayerColors.OnBrightAccent,
+                                            ),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CreateNewFolder,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Choose Sync Folder", fontWeight = FontWeight.Bold)
+                                        }
+                                    } else {
+                                        if (onSyncFolderNow != null) {
+                                            Button(
+                                                onClick = onSyncFolderNow,
+                                                enabled = !isFolderSyncing,
+                                                shape = RoundedCornerShape(999.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = RgPlayerColors.BrightAccent,
+                                                    contentColor = RgPlayerColors.OnBrightAccent,
+                                                ),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Sync,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Sync Folder Now", fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = onChooseSyncFolder,
+                                            enabled = !isFolderSyncing,
+                                            shape = RoundedCornerShape(999.dp),
+                                        ) {
+                                            Text("Change")
+                                        }
+                                        if (onDisconnectSyncFolder != null) {
+                                            OutlinedButton(
+                                                onClick = onDisconnectSyncFolder,
+                                                enabled = !isFolderSyncing,
+                                                shape = RoundedCornerShape(999.dp),
+                                                border = BorderStroke(1.dp, RgPlayerColors.Negative.copy(alpha = 0.6f)),
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    contentColor = RgPlayerColors.Negative,
+                                                ),
+                                            ) {
+                                                Text("Remove")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Section 3: Google Drive Sync (DB, Playlists & Lyrics Only)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1643,44 +1769,7 @@ fun SyncAndBackupDialog(
                                 }
                             }
 
-                            // OAuth Client ID input
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                OutlinedTextField(
-                                    value = clientIdInput,
-                                    onValueChange = { clientIdInput = it },
-                                    label = { Text("Google OAuth Client ID") },
-                                    placeholder = {
-                                        Text(
-                                            "xxxx.apps.googleusercontent.com",
-                                            color = RgPlayerColors.EssentialSubdued,
-                                        )
-                                    },
-                                    singleLine = true,
-                                    colors = rgPlayerTextFieldColors(),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(
-                                    onClick = { onSaveGoogleClientId(clientIdInput.trim()) },
-                                    shape = RoundedCornerShape(999.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = RgPlayerColors.EssentialBase,
-                                    ),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Save,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Save")
-                                }
-                            }
-
-                            // Connect / Sync / Disconnect actions
+                            // Connect / Sync / Disconnect actions (1-Click Sign in with Google)
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.fillMaxWidth(),
@@ -1688,7 +1777,7 @@ fun SyncAndBackupDialog(
                                 if (!isDriveConnected) {
                                     Button(
                                         onClick = onConnectGoogleDrive,
-                                        enabled = !syncStatus.isSyncing,
+                                        enabled = !syncStatus.isSyncing && hasAnyGoogleClientId,
                                         shape = RoundedCornerShape(999.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = RgPlayerColors.BrightAccent,
@@ -1701,7 +1790,7 @@ fun SyncAndBackupDialog(
                                             modifier = Modifier.size(16.dp),
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Connect Google Drive", fontWeight = FontWeight.Bold)
+                                        Text("Sign in with Google", fontWeight = FontWeight.Bold)
                                     }
                                 } else {
                                     Button(
@@ -1732,6 +1821,60 @@ fun SyncAndBackupDialog(
                                         ),
                                     ) {
                                         Text("Disconnect")
+                                    }
+                                }
+                            }
+
+                            // Collapsible Advanced OAuth Client ID override (hidden by default when built-in ID is active)
+                            TextButton(
+                                onClick = { showAdvancedOAuth = !showAdvancedOAuth },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            ) {
+                                Text(
+                                    text = if (showAdvancedOAuth) {
+                                        "Hide custom Google OAuth Client ID"
+                                    } else {
+                                        "Advanced: Use custom Google OAuth Client ID"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = RgPlayerColors.EssentialSecondary,
+                                )
+                            }
+
+                            if (showAdvancedOAuth) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    OutlinedTextField(
+                                        value = clientIdInput,
+                                        onValueChange = { clientIdInput = it },
+                                        label = { Text("Custom Google OAuth Client ID") },
+                                        placeholder = {
+                                            Text(
+                                                "xxxx.apps.googleusercontent.com",
+                                                color = RgPlayerColors.EssentialSubdued,
+                                            )
+                                        },
+                                        singleLine = true,
+                                        colors = rgPlayerTextFieldColors(),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    OutlinedButton(
+                                        onClick = { onSaveGoogleClientId(clientIdInput.trim()) },
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = RgPlayerColors.EssentialBase,
+                                        ),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Save,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Save")
                                     }
                                 }
                             }

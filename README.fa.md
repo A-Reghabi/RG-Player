@@ -135,7 +135,8 @@
 
 <p align="center">
   <a href="https://github.com/A-Reghabi/RG-Player/issues">گزارش مشکل یا پیشنهاد قابلیت</a> &nbsp; · &nbsp;
-  <a href="https://github.com/A-Reghabi/RG-Player/actions/workflows/build.yml">سوابق ساخت برنامه</a>
+  <a href="https://github.com/A-Reghabi/RG-Player/actions/workflows/build.yml">سوابق ساخت برنامه</a> &nbsp; · &nbsp;
+  ساخته‌شده با <strong>Google Antigravity</strong>
 </p>
 
 </div>

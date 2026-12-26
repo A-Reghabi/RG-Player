@@ -372,6 +372,69 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
         )
     }
 
+    override suspend fun readSyncFolderFile(
+        folderUri: String,
+        fileName: String,
+    ): Result<ByteArray?> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (folderUri.startsWith("content://", ignoreCase = true)) {
+                val rootDoc = DocumentFile.fromTreeUri(appContext, Uri.parse(folderUri))
+                    ?: throw IOException("Sync folder is not accessible")
+                if (!rootDoc.exists() || !rootDoc.isDirectory || !rootDoc.canRead()) {
+                    throw IOException("Sync folder access was revoked — please select the folder again")
+                }
+                val existing = rootDoc.findFile(fileName) ?: return@runCatching null
+                appContext.contentResolver.openInputStream(existing.uri)?.use { it.readBytes() }
+            } else {
+                val dir = File(folderUri)
+                if (!dir.exists() || !dir.isDirectory) {
+                    throw IOException("Sync folder not found: ${dir.absolutePath}")
+                }
+                val file = File(dir, fileName)
+                if (file.exists() && file.isFile && file.length() > 0L) file.readBytes() else null
+            }
+        }
+    }
+
+    override suspend fun writeSyncFolderFile(
+        folderUri: String,
+        fileName: String,
+        bytes: ByteArray,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (folderUri.startsWith("content://", ignoreCase = true)) {
+                val rootDoc = DocumentFile.fromTreeUri(appContext, Uri.parse(folderUri))
+                    ?: throw IOException("Sync folder is not accessible")
+                if (!rootDoc.exists() || !rootDoc.isDirectory || !rootDoc.canWrite()) {
+                    throw IOException("Sync folder is not writable — please re-grant folder permission")
+                }
+                val target = rootDoc.findFile(fileName)
+                    ?: rootDoc.createFile("application/octet-stream", fileName)
+                    ?: throw IOException("Could not create $fileName inside sync folder")
+                openWritableOutputStream(target.uri, fileName).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+            } else {
+                val dir = File(folderUri)
+                if (!dir.exists() && !dir.mkdirs()) {
+                    throw IOException("Cannot access sync folder: ${dir.absolutePath}")
+                }
+                val target = File(dir, fileName)
+                val tmp = File(dir, "$fileName.tmp")
+                tmp.writeBytes(bytes)
+                if (target.exists() && !target.delete()) {
+                    target.writeBytes(bytes)
+                    tmp.delete()
+                } else if (!tmp.renameTo(target)) {
+                    target.writeBytes(bytes)
+                    tmp.delete()
+                }
+            }
+            Unit
+        }
+    }
+
     // ---- Root Discovery (High-Speed SAF DocumentsContract + MediaStore) ----
 
     /**

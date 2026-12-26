@@ -1020,6 +1020,21 @@ fun DesktopShell(
                 }
                 store.checkForUpdates(platform)
             },
+            hasBuiltInGoogleClientId = store.hasBuiltInGoogleClientId,
+            syncFolderName = uiState.syncFolderName,
+            syncFolderLastSyncedAt = uiState.syncFolderLastSyncedAt,
+            isFolderSyncing = uiState.isFolderSyncing,
+            onChooseSyncFolder = {
+                scope.launch {
+                    val selectedPath = DesktopFileDialogs.pickMusicFolder()
+                    if (!selectedPath.isNullOrBlank()) {
+                        val displayName = File(selectedPath).name.ifBlank { selectedPath }
+                        store.configureSyncFolder(selectedPath, displayName)
+                    }
+                }
+            },
+            onSyncFolderNow = { store.syncWithFolder() },
+            onDisconnectSyncFolder = { store.clearSyncFolder() },
         )
     }
 }

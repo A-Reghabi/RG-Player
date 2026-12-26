@@ -1,5 +1,6 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -16,6 +17,7 @@ kotlin {
 
     sourceSets {
         val desktopMain by getting {
+            resources.srcDir(layout.buildDirectory.dir("generated/oauth-resources"))
             dependencies {
                 implementation(project(":shared"))
                 implementation(compose.desktop.currentOs)
@@ -25,6 +27,28 @@ kotlin {
             }
         }
     }
+}
+
+val generateDesktopOAuthResources by tasks.registering {
+    val outDir = layout.buildDirectory.dir("generated/oauth-resources")
+    val clientId = System.getenv("GDRIVE_DESKTOP_CLIENT_ID") ?: ""
+    val clientSecret = System.getenv("GDRIVE_DESKTOP_CLIENT_SECRET") ?: ""
+    inputs.property("clientId", clientId)
+    inputs.property("clientSecret", clientSecret)
+    outputs.dir(outDir)
+    doLast {
+        val dir = outDir.get().asFile
+        dir.mkdirs()
+        val props = Properties().apply {
+            setProperty("gdrive.client.id", clientId.trim())
+            setProperty("gdrive.client.secret", clientSecret.trim())
+        }
+        dir.resolve("rgplayer_oauth.properties").outputStream().use { props.store(it, "Build-time OAuth defaults") }
+    }
+}
+
+tasks.named("desktopProcessResources") {
+    dependsOn(generateDesktopOAuthResources)
 }
 
 compose.desktop {

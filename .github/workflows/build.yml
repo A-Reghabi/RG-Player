@@ -88,6 +88,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          GDRIVE_ANDROID_CLIENT_ID: ${{ secrets.GDRIVE_ANDROID_CLIENT_ID }}
         run: ./gradlew :androidApp:assembleRelease --no-daemon
 
       - name: Collect Android APKs
@@ -130,6 +131,9 @@ jobs:
 
       - name: Build Windows portable app & installers (MSI / EXE)
         shell: pwsh
+        env:
+          GDRIVE_DESKTOP_CLIENT_ID: ${{ secrets.GDRIVE_DESKTOP_CLIENT_ID }}
+          GDRIVE_DESKTOP_CLIENT_SECRET: ${{ secrets.GDRIVE_DESKTOP_CLIENT_SECRET }}
         run: |
           .\gradlew.bat :desktopApp:createDistributable :desktopApp:packageMsi :desktopApp:packageExe --no-daemon
 

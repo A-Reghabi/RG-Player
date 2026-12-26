@@ -234,6 +234,7 @@ fun AndroidMobileShell(
     onOpenAppSystemSettings: () -> Unit = {},
     onPickPlaylistCoverImage: suspend () -> ByteArray? = { null },
     onPickMusicFolder: () -> Unit,
+    onPickSyncFolder: () -> Unit = {},
     onAddMediaStore: () -> Unit,
     onExportLocalBackup: () -> Unit,
     onImportLocalBackup: () -> Unit,
@@ -994,6 +995,13 @@ fun AndroidMobileShell(
             onCleanWebsiteWatermarks = { store.cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles = true) },
             updateCheckState = uiState.updateCheckState,
             onCheckUpdates = { store.checkForUpdates(detectAndroidUpdatePlatform()) },
+            hasBuiltInGoogleClientId = store.hasBuiltInGoogleClientId,
+            syncFolderName = uiState.syncFolderName,
+            syncFolderLastSyncedAt = uiState.syncFolderLastSyncedAt,
+            isFolderSyncing = uiState.isFolderSyncing,
+            onChooseSyncFolder = onPickSyncFolder,
+            onSyncFolderNow = { store.syncWithFolder() },
+            onDisconnectSyncFolder = { store.clearSyncFolder() },
         )
     }
 }

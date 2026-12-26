@@ -8,6 +8,7 @@ import com.rgplayer.android.playback.AndroidAudioPlayerEngine
 import com.rgplayer.shared.db.AndroidSqlDatabase
 import com.rgplayer.shared.db.RgPlayerRepository
 import com.rgplayer.shared.state.RgPlayerStore
+import com.rgplayer.shared.sync.GoogleDriveSyncService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,10 @@ class RgPlayerApplication : Application() {
             playerEngine = playerEngine,
             libraryBridge = bridge,
             deviceName = "Android ($modelName)",
+            googleDriveSyncService = GoogleDriveSyncService(
+                defaultClientId = BuildConfig.GDRIVE_ANDROID_CLIENT_ID.takeIf { it.isNotBlank() },
+                defaultClientSecret = null,
+            ),
         ).also { createdStore ->
             // Automatically promote active scans into a Foreground Service so scanning continues
             // smoothly even when the user switches apps or locks the screen.

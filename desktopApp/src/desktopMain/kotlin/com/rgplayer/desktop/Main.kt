@@ -35,12 +35,14 @@ import com.rgplayer.desktop.ui.DesktopShell
 import com.rgplayer.shared.db.DesktopSqlDatabase
 import com.rgplayer.shared.db.RgPlayerRepository
 import com.rgplayer.shared.state.RgPlayerStore
+import com.rgplayer.shared.sync.GoogleDriveSyncService
 import com.rgplayer.shared.ui.theme.RgPlayerColors
 import com.rgplayer.shared.ui.theme.RgPlayerTheme
 import com.rgplayer.shared.ui.util.decodeImageBitmap
 import java.awt.Color
 import java.awt.Dimension
 import java.io.File
+import java.util.Properties
 import java.util.concurrent.atomic.AtomicBoolean
 
 fun main() = application {
@@ -51,11 +53,24 @@ fun main() = application {
         val playerEngine = DesktopAudioPlayerEngine()
         val osName = System.getProperty("os.name").orEmpty().ifBlank { "Desktop" }
         val userName = System.getProperty("user.name").orEmpty().ifBlank { "User" }
+        val oauthProps = Properties().apply {
+            runCatching {
+                Thread.currentThread().contextClassLoader
+                    ?.getResourceAsStream("rgplayer_oauth.properties")
+                    ?.use { load(it) }
+            }
+        }
+        val builtInClientId = oauthProps.getProperty("gdrive.client.id")?.trim()?.takeIf { it.isNotBlank() }
+        val builtInClientSecret = oauthProps.getProperty("gdrive.client.secret")?.trim()?.takeIf { it.isNotBlank() }
         RgPlayerStore(
             repository = repository,
             playerEngine = playerEngine,
             libraryBridge = bridge,
             deviceName = "$osName ($userName)",
+            googleDriveSyncService = GoogleDriveSyncService(
+                defaultClientId = builtInClientId,
+                defaultClientSecret = builtInClientSecret,
+            ),
         )
     }
 

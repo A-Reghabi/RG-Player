@@ -26,7 +26,7 @@ data class OAuthCallbackResult(
 object AndroidOAuthHelper {
     const val CALLBACK_SCHEME = "com.rgplayer.app"
     const val CALLBACK_HOST = "oauth2callback"
-    const val REDIRECT_URI = "$CALLBACK_SCHEME://$CALLBACK_HOST"
+    const val REDIRECT_URI = "$CALLBACK_SCHEME:/oauth2redirect"
 
     private val _authCodes = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val authCodes: SharedFlow<String> = _authCodes.asSharedFlow()
@@ -94,9 +94,10 @@ object AndroidOAuthHelper {
      */
     fun handleIntent(intent: Intent?): Boolean {
         val uri = intent?.data ?: return false
-        if (!uri.scheme.equals(CALLBACK_SCHEME, ignoreCase = true) ||
-            !uri.host.equals(CALLBACK_HOST, ignoreCase = true)
-        ) {
+        val schemeMatches = uri.scheme.equals(CALLBACK_SCHEME, ignoreCase = true)
+        val pathMatches = uri.host.equals(CALLBACK_HOST, ignoreCase = true) ||
+            uri.path.equals("/oauth2redirect", ignoreCase = true)
+        if (!schemeMatches || !pathMatches) {
             return false
         }
 

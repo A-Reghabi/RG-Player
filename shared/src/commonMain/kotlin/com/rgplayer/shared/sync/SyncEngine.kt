@@ -980,7 +980,20 @@ data class OAuthTokens(
  */
 class GoogleDriveSyncService(
     private val client: HttpClient = createDefaultHttpClient(),
+    val defaultClientId: String? = null,
+    val defaultClientSecret: String? = null,
 ) {
+    constructor(
+        defaultClientId: String?,
+        defaultClientSecret: String? = null,
+    ) : this(
+        client = createDefaultHttpClient(),
+        defaultClientId = defaultClientId,
+        defaultClientSecret = defaultClientSecret,
+    )
+
+    val hasBuiltInClientId: Boolean
+        get() = !defaultClientId.isNullOrBlank()
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -1212,11 +1225,11 @@ class GoogleDriveSyncService(
         deviceName: String,
         useAppDataFolder: Boolean = true,
     ): Result<SyncMergeReport> = runCatching {
-        val clientId = repo.getSyncValue(KEY_CLIENT_ID)?.trim().orEmpty()
+        val clientId = getEffectiveClientId(repo).orEmpty()
         if (clientId.isBlank()) {
             throw IllegalStateException(SETUP_GUIDANCE)
         }
-        val clientSecret = repo.getSyncValue(KEY_CLIENT_SECRET)?.trim()?.takeIf { it.isNotBlank() }
+        val clientSecret = getEffectiveClientSecret(repo)
 
         val accessToken = resolveValidAccessToken(repo, clientId, clientSecret)
             ?: throw IllegalStateException(
@@ -1266,6 +1279,18 @@ class GoogleDriveSyncService(
     fun getClientId(repo: RgPlayerRepository): String? =
         repo.getSyncValue(KEY_CLIENT_ID)?.takeIf { it.isNotBlank() }
 
+    fun getEffectiveClientId(repo: RgPlayerRepository): String? =
+        getClientId(repo) ?: defaultClientId?.trim()?.takeIf { it.isNotBlank() }
+
+    fun getEffectiveClientSecret(repo: RgPlayerRepository): String? {
+        val customId = getClientId(repo)
+        return if (customId != null) {
+            repo.getSyncValue(KEY_CLIENT_SECRET)?.trim()?.takeIf { it.isNotBlank() }
+        } else {
+            defaultClientSecret?.trim()?.takeIf { it.isNotBlank() }
+        }
+    }
+
     fun saveTokens(repo: RgPlayerRepository, tokens: OAuthTokens, accountEmail: String? = null) {
         repo.setSyncValue(KEY_ACCESS_TOKEN, tokens.accessToken)
         tokens.refreshToken?.takeIf { it.isNotBlank() }?.let {
@@ -1286,15 +1311,15 @@ class GoogleDriveSyncService(
     }
 
     fun getSyncStatus(repo: RgPlayerRepository): SyncStatus {
-        val clientId = repo.getSyncValue(KEY_CLIENT_ID)?.takeIf { it.isNotBlank() }
+        val clientId = getEffectiveClientId(repo)
         val accessToken = repo.getSyncValue(KEY_ACCESS_TOKEN)?.takeIf { it.isNotBlank() }
         val refreshToken = repo.getSyncValue(KEY_REFRESH_TOKEN)?.takeIf { it.isNotBlank() }
         val email = repo.getSyncValue(KEY_ACCOUNT_EMAIL)?.takeIf { it.isNotBlank() }
         val lastSynced = repo.getSyncValue(KEY_LAST_SYNCED_AT)?.toLongOrNull()
 
         val message = when {
-            clientId == null -> "Not configured — add your Google OAuth Client ID to enable Drive sync."
-            accessToken == null && refreshToken == null -> "Client ID saved — sign in with Google to sync."
+            clientId == null -> "Sign in requires a Google OAuth Client ID (or use Auto-Sync Folder above with zero login)."
+            accessToken == null && refreshToken == null -> "Ready — tap Sign in with Google to sync."
             lastSynced != null -> "Connected to Google Drive"
             else -> "Signed in — ready to sync"
         }

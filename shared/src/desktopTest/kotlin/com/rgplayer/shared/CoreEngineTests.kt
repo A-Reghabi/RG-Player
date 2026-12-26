@@ -1305,4 +1305,33 @@ class CoreEngineTests {
         assertEquals("https://example.com/setup.exe", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.WINDOWS, fallback))
         assertEquals(fallback, UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.MACOS, fallback))
     }
+
+    // 20. Built-in developer Google OAuth defaults work out-of-the-box and allow custom override
+    @Test
+    fun googleDriveSyncServiceUsesBuiltInDefaultsAndSupportsCustomOverride() {
+        val (db, repo) = openRepo("oauth-defaults")
+        val service = GoogleDriveSyncService(
+            defaultClientId = "builtin-client-id.apps.googleusercontent.com",
+            defaultClientSecret = "builtin-desktop-secret",
+        )
+        try {
+            assertTrue(service.hasBuiltInClientId)
+            assertEquals("builtin-client-id.apps.googleusercontent.com", service.getEffectiveClientId(repo))
+            assertEquals("builtin-desktop-secret", service.getEffectiveClientSecret(repo))
+            assertTrue(service.getSyncStatus(repo).message.contains("Sign in with Google", ignoreCase = true))
+
+            // User override takes precedence over built-in defaults
+            service.saveClientConfig(repo, "custom-client.apps.googleusercontent.com", "custom-secret")
+            assertEquals("custom-client.apps.googleusercontent.com", service.getEffectiveClientId(repo))
+            assertEquals("custom-secret", service.getEffectiveClientSecret(repo))
+
+            // Clearing override restores built-in defaults seamlessly
+            service.saveClientConfig(repo, "", "")
+            assertEquals("builtin-client-id.apps.googleusercontent.com", service.getEffectiveClientId(repo))
+            assertEquals("builtin-desktop-secret", service.getEffectiveClientSecret(repo))
+        } finally {
+            service.close()
+            db.close()
+        }
+    }
 }

@@ -16,7 +16,14 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("RGPLAYER_VERSION_CODE")?.toIntOrNull() ?: 1)
-        versionName = (System.getenv("RGPLAYER_VERSION_NAME")?.removePrefix("v")?.ifBlank { null } ?: "1.0.0")
+        versionName = (System.getenv("RGPLAYER_VERSION_NAME")?.removePrefix("v")?.ifBlank { null } ?: "1.0.1")
+
+        val gdriveAndroidClientId = (System.getenv("GDRIVE_ANDROID_CLIENT_ID") ?: "").trim().replace("\"", "")
+        buildConfigField("String", "GDRIVE_ANDROID_CLIENT_ID", "\"$gdriveAndroidClientId\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     splits {

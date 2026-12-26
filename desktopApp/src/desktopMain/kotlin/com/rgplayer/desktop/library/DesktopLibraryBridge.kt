@@ -251,6 +251,45 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
         }
     }
 
+    override suspend fun readSyncFolderFile(
+        folderUri: String,
+        fileName: String,
+    ): Result<ByteArray?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = resolveFile(folderUri)
+            if (!dir.exists() || !dir.isDirectory) {
+                throw java.io.IOException("Sync folder is not accessible: ${dir.absolutePath}")
+            }
+            val file = File(dir, fileName)
+            if (file.exists() && file.isFile && file.length() > 0L) file.readBytes() else null
+        }
+    }
+
+    override suspend fun writeSyncFolderFile(
+        folderUri: String,
+        fileName: String,
+        bytes: ByteArray,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = resolveFile(folderUri)
+            if (!dir.exists() && !dir.mkdirs()) {
+                throw java.io.IOException("Cannot access or create sync folder: ${dir.absolutePath}")
+            }
+            val target = File(dir, fileName)
+            val tmp = File(dir, "$fileName.tmp")
+            tmp.writeBytes(bytes)
+            if (target.exists() && !target.delete()) {
+                // Fallback direct overwrite when cloud sync client holds a brief handle
+                target.writeBytes(bytes)
+                tmp.delete()
+            } else if (!tmp.renameTo(target)) {
+                target.writeBytes(bytes)
+                tmp.delete()
+            }
+            Unit
+        }
+    }
+
     override suspend fun analyzeAudioFeatures(track: Track): ExtractedAudioFeatures? =
         withContext(Dispatchers.IO) {
             val file = resolveFile(track.localUri)

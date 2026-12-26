@@ -36,6 +36,24 @@ interface PlatformLibraryBridge {
      * Decodes a bounded PCM slice locally on-device and extracts BPM, RMS energy, and spectral brightness.
      */
     suspend fun analyzeAudioFeatures(track: Track): ExtractedAudioFeatures? = null
+
+    /**
+     * Reads the portable sync archive from a user-selected Sync Folder (works with Syncthing,
+     * Google Drive Desktop, OneDrive, Dropbox, iCloud, or any shared folder — zero login required).
+     */
+    suspend fun readSyncFolderFile(
+        folderUri: String,
+        fileName: String = "rgplayer-sync.rgplayer",
+    ): Result<ByteArray?> = Result.success(null)
+
+    /**
+     * Atomically writes the portable sync archive into a user-selected Sync Folder.
+     */
+    suspend fun writeSyncFolderFile(
+        folderUri: String,
+        fileName: String = "rgplayer-sync.rgplayer",
+        bytes: ByteArray,
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Sync folder is not supported on this platform"))
 }
 
 object ArtworkCache {

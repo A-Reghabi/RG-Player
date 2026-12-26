@@ -64,6 +64,10 @@ data class RgPlayerUiState(
     val batchMetadataState: BatchMetadataState = BatchMetadataState(),
     val onboardingDismissed: Boolean = false,
     val updateCheckState: UpdateCheckState = UpdateCheckState(),
+    val syncFolderUri: String? = null,
+    val syncFolderName: String? = null,
+    val syncFolderLastSyncedAt: Long? = null,
+    val isFolderSyncing: Boolean = false,
 )
 
 class RgPlayerStore(
@@ -86,6 +90,9 @@ class RgPlayerStore(
     /** High-frequency playback progress stream (250ms ticks) collected ONLY by player bars & lyrics to prevent full-screen scroll recompositions. */
     val playbackStateFlow: StateFlow<PlaybackState>
         get() = playerEngine.playbackState
+
+    val hasBuiltInGoogleClientId: Boolean
+        get() = googleDriveSyncService.hasBuiltInClientId
 
     init {
         playerEngine.onTrackCompleted = {
@@ -152,6 +159,12 @@ class RgPlayerStore(
         }
 
         reloadFromDatabase()
+        scope.launch {
+            val savedSyncFolder = repository.getSyncValue(KEY_SYNC_FOLDER_URI)?.takeIf { it.isNotBlank() }
+            if (savedSyncFolder != null) {
+                syncWithFolder(silent = true)
+            }
+        }
     }
 
     fun reloadFromDatabase() {
@@ -198,6 +211,9 @@ class RgPlayerStore(
                 runCatching { AccentTheme.valueOf(name) }.getOrNull()
             } ?: AccentTheme.RG_BLUE
             val onboardingDismissed = repository.getSyncValue(KEY_ONBOARDING_DISMISSED) == "1"
+            val syncFolderUri = repository.getSyncValue(KEY_SYNC_FOLDER_URI)?.takeIf { it.isNotBlank() }
+            val syncFolderName = repository.getSyncValue(KEY_SYNC_FOLDER_NAME)?.takeIf { it.isNotBlank() }
+            val syncFolderLastSyncedAt = repository.getSyncValue(KEY_SYNC_FOLDER_LAST_SYNCED)?.toLongOrNull()
             RgPlayerColors.applyAccentTheme(savedAccent)
             _uiState.update {
                 it.copy(
@@ -210,6 +226,9 @@ class RgPlayerStore(
                     syncStatus = if (it.syncStatus.isSyncing) it.syncStatus else syncStatus,
                     accentTheme = savedAccent,
                     onboardingDismissed = onboardingDismissed,
+                    syncFolderUri = syncFolderUri,
+                    syncFolderName = syncFolderName,
+                    syncFolderLastSyncedAt = syncFolderLastSyncedAt,
                 )
             }
             // Background pre-warm top artwork bitmaps so Home & Library scroll with zero decode stutter
@@ -1418,18 +1437,99 @@ class RgPlayerStore(
         }
     }
 
+    fun configureSyncFolder(uri: String, displayName: String) {
+        scope.launch {
+            val trimmedUri = uri.trim()
+            val cleanName = displayName.trim().ifBlank { "Sync Folder" }
+            repository.setSyncValue(KEY_SYNC_FOLDER_URI, trimmedUri)
+            repository.setSyncValue(KEY_SYNC_FOLDER_NAME, cleanName)
+            reloadFromDatabase()
+            syncWithFolder(silent = false)
+        }
+    }
+
+    fun clearSyncFolder() {
+        scope.launch {
+            repository.setSyncValue(KEY_SYNC_FOLDER_URI, "")
+            repository.setSyncValue(KEY_SYNC_FOLDER_NAME, "")
+            repository.setSyncValue(KEY_SYNC_FOLDER_LAST_SYNCED, "")
+            reloadFromDatabase()
+            showSnackbar("Disconnected Auto-Sync Folder")
+        }
+    }
+
+    fun syncWithFolder(silent: Boolean = false) {
+        if (_uiState.value.isFolderSyncing) return
+        scope.launch {
+            val folderUri = repository.getSyncValue(KEY_SYNC_FOLDER_URI)?.takeIf { it.isNotBlank() }
+            if (folderUri == null) {
+                if (!silent) showSnackbar("Choose a Sync Folder first")
+                return@launch
+            }
+            _uiState.update { it.copy(isFolderSyncing = true) }
+            val tempIn = File.createTempFile("rgplayer-foldersync-in-", ".rgplayer")
+            val tempOut = File.createTempFile("rgplayer-foldersync-out-", ".rgplayer")
+            try {
+                // 1. Read & smart-merge existing sync archive from folder if present
+                val existingBytes = libraryBridge.readSyncFolderFile(folderUri).getOrThrow()
+                var mergeSummary: String? = null
+                if (existingBytes != null && existingBytes.isNotEmpty()) {
+                    tempIn.writeBytes(existingBytes)
+                    val report = LocalBackupManager.importPortableBackup(
+                        repo = repository,
+                        artworkCacheDir = libraryBridge.artworkCacheDir,
+                        inputFile = tempIn,
+                    ).getOrThrow()
+                    mergeSummary = report.summary
+                }
+
+                // 2. Export freshly merged credential-free archive back to the sync folder
+                LocalBackupManager.exportPortableBackup(
+                    repo = repository,
+                    artworkCacheDir = libraryBridge.artworkCacheDir,
+                    outputFile = tempOut,
+                    deviceName = deviceName,
+                ).getOrThrow()
+                libraryBridge.writeSyncFolderFile(folderUri, bytes = tempOut.readBytes()).getOrThrow()
+
+                val now = System.currentTimeMillis()
+                repository.setSyncValue(KEY_SYNC_FOLDER_LAST_SYNCED, now.toString())
+                reloadFromDatabase()
+                if (!silent) {
+                    showSnackbar(
+                        if (mergeSummary != null) "Folder synced: $mergeSummary" else "Folder synced & snapshot saved",
+                    )
+                }
+            } catch (err: Throwable) {
+                if (!silent) {
+                    showSnackbar("Folder sync failed: ${err.message ?: "Check folder access"}")
+                }
+            } finally {
+                runCatching { tempIn.delete() }
+                runCatching { tempOut.delete() }
+                _uiState.update { it.copy(isFolderSyncing = false) }
+            }
+        }
+    }
+
     fun configureGoogleDriveClient(clientId: String, clientSecret: String? = null) {
         scope.launch {
             googleDriveSyncService.saveClientConfig(repository, clientId, clientSecret)
             reloadFromDatabase()
-            showSnackbar("Saved Google Drive OAuth Client ID")
+            showSnackbar(
+                if (clientId.isBlank() && googleDriveSyncService.hasBuiltInClientId) {
+                    "Restored built-in RG Player Google sign-in"
+                } else {
+                    "Saved Google Drive OAuth Client ID"
+                },
+            )
         }
     }
 
     fun getGoogleDriveClientId(): String? = googleDriveSyncService.getClientId(repository)
 
     fun prepareGoogleDriveAuth(redirectUri: String): Pair<String, String>? {
-        val clientId = googleDriveSyncService.getClientId(repository) ?: return null
+        val clientId = googleDriveSyncService.getEffectiveClientId(repository) ?: return null
         val verifier = googleDriveSyncService.generateCodeVerifier()
         val challenge = googleDriveSyncService.generateCodeChallenge(verifier)
         val url = googleDriveSyncService.buildAuthorizationUrl(
@@ -1443,13 +1543,13 @@ class RgPlayerStore(
 
     fun completeGoogleDriveOAuth(authCode: String, redirectUri: String, codeVerifier: String) {
         scope.launch {
-            val clientId = googleDriveSyncService.getClientId(repository)
+            val clientId = googleDriveSyncService.getEffectiveClientId(repository)
             if (clientId.isNullOrBlank()) {
                 showSnackbar("Configure Google Drive Client ID first")
                 return@launch
             }
             _uiState.update { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true, error = null)) }
-            val clientSecret = repository.getSyncValue(GoogleDriveSyncService.KEY_CLIENT_SECRET)
+            val clientSecret = googleDriveSyncService.getEffectiveClientSecret(repository)
             val tokenRes = googleDriveSyncService.exchangeCodeForTokens(
                 clientId = clientId,
                 clientSecret = clientSecret,
@@ -1554,6 +1654,9 @@ class RgPlayerStore(
     companion object {
         private const val KEY_ACCENT_THEME = "accent_theme"
         private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
+        private const val KEY_SYNC_FOLDER_URI = "sync_folder_uri"
+        private const val KEY_SYNC_FOLDER_NAME = "sync_folder_name"
+        private const val KEY_SYNC_FOLDER_LAST_SYNCED = "sync_folder_last_synced_at"
 
         /**
          * Identifies existing tracks whose local URI belongs to one of the [failedRoots]

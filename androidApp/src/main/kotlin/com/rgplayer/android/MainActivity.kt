@@ -101,6 +101,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val pickSyncFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) {
+            val readWriteFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { contentResolver.takePersistableUriPermission(treeUri, readWriteFlags) }
+            val name = DocumentFile.fromTreeUri(this, treeUri)?.name?.takeIf { it.isNotBlank() } ?: "Sync Folder"
+            store.configureSyncFolder(treeUri.toString(), name)
+        }
+    }
+
     private val exportBackupLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip"),
     ) { outputUri ->
@@ -148,6 +159,7 @@ class MainActivity : ComponentActivity() {
                     onOpenAppSystemSettings = { openAppSystemSettings() },
                     onPickPlaylistCoverImage = { pickPlaylistCoverImage() },
                     onPickMusicFolder = { pickFolderLauncher.launch(null) },
+                    onPickSyncFolder = { pickSyncFolderLauncher.launch(null) },
                     onAddMediaStore = { handleAddMediaStore() },
                     onExportLocalBackup = { exportBackupLauncher.launch(defaultBackupFileName()) },
                     onImportLocalBackup = {
