@@ -14,6 +14,7 @@ test_music/
 *.dmg
 *.keystore
 *.jks
+secrets/
 client_secret_*.json
 google*.html
 *.rgplayer
