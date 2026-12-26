@@ -3,6 +3,7 @@ package com.rgplayer.desktop.ui
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,8 +12,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -328,9 +334,20 @@ fun DesktopShell(
         }
     }
 
+    var navTransitionDir by remember { mutableStateOf(0) }
+
     val pushNavEntry: (DesktopNavEntry) -> Unit = { entry ->
         val current = navHistory.getOrNull(navIndex)
         if (current != entry) {
+            navTransitionDir = when {
+                current?.destination == DesktopDestination.FOLDERS &&
+                    entry.destination == DesktopDestination.FOLDERS &&
+                    current.folderPath == null && entry.folderPath != null -> 1
+                current?.destination == DesktopDestination.FOLDERS &&
+                    entry.destination == DesktopDestination.FOLDERS &&
+                    current.folderPath != null && entry.folderPath == null -> -1
+                else -> 0
+            }
             navHistory = navHistory.take(navIndex + 1) + entry
             navIndex = navHistory.lastIndex
         }
@@ -353,6 +370,7 @@ fun DesktopShell(
 
     val navigateBack: () -> Unit = {
         if (navIndex > 0) {
+            navTransitionDir = -1
             navIndex -= 1
             applyNavEntry(navHistory[navIndex])
         }
@@ -360,6 +378,7 @@ fun DesktopShell(
 
     val navigateForward: () -> Unit = {
         if (navIndex < navHistory.lastIndex) {
+            navTransitionDir = 1
             navIndex += 1
             applyNavEntry(navHistory[navIndex])
         }
@@ -489,8 +508,31 @@ fun DesktopShell(
                 AnimatedContent(
                     targetState = Triple(destination, uiState.selectedPlaylistId, selectedFolderPath),
                     transitionSpec = {
-                        (fadeIn(tween(150)) + slideInVertically(tween(150)) { it / 48 }) togetherWith
-                            fadeOut(tween(100))
+                        when {
+                            navTransitionDir > 0 -> {
+                                (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 14 } +
+                                    scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
+                                    (fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                                        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 22 } +
+                                        scaleOut(tween(180), targetScale = 0.99f))
+                            }
+                            navTransitionDir < 0 -> {
+                                (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { -it / 14 } +
+                                    scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.985f)) togetherWith
+                                    (fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+                                        slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 22 } +
+                                        scaleOut(tween(180), targetScale = 0.99f))
+                            }
+                            else -> {
+                                (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                    slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it / 20 } +
+                                    scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.982f)) togetherWith
+                                    (fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+                                        slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { -it / 36 })
+                            }
+                        }
                     },
                     label = "desktopCenterCanvas",
                 ) { (targetDest, _, targetFolderPath) ->
@@ -721,8 +763,12 @@ fun DesktopShell(
             }
             AnimatedVisibility(
                 visible = rightPanelMode != RightPanelMode.CLOSED,
-                enter = expandHorizontally(tween(200), expandFrom = Alignment.End) + fadeIn(tween(180)),
-                exit = shrinkHorizontally(tween(160), shrinkTowards = Alignment.End) + fadeOut(tween(120)),
+                enter = expandHorizontally(tween(260, easing = FastOutSlowInEasing), expandFrom = Alignment.End) +
+                    slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 3 } +
+                    fadeIn(tween(220)),
+                exit = shrinkHorizontally(tween(210, easing = FastOutSlowInEasing), shrinkTowards = Alignment.End) +
+                    slideOutHorizontally(tween(210, easing = FastOutSlowInEasing)) { it / 3 } +
+                    fadeOut(tween(150)),
             ) {
                 RightSidePanel(
                     mode = if (rightPanelMode != RightPanelMode.CLOSED) rightPanelMode else lastOpenPanelMode,
@@ -1013,9 +1059,14 @@ fun DesktopShell(
             updateCheckState = uiState.updateCheckState,
             onCheckUpdates = {
                 val os = System.getProperty("os.name").orEmpty().lowercase()
+                val arch = System.getProperty("os.arch").orEmpty().lowercase()
                 val platform = when {
                     os.contains("win") -> UpdatePlatform.WINDOWS
-                    os.contains("mac") -> UpdatePlatform.MACOS
+                    os.contains("mac") -> if ("aarch64" in arch || "arm64" in arch) {
+                        UpdatePlatform.MACOS_ARM64
+                    } else {
+                        UpdatePlatform.MACOS_X64
+                    }
                     else -> UpdatePlatform.LINUX
                 }
                 store.checkForUpdates(platform)
@@ -1663,32 +1714,54 @@ private fun LibrarySidebar(
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            // Pinned "Local Files" item with smooth subtle hover fill
+            // Pinned "Local Files" item with animated accent indicator & tactile hover
             item(key = "local_files_pinned") {
                 val isSelected = destination == DesktopDestination.LOCAL_FILES
                 val isActivePlayback = playingContext?.type == PlaybackContextType.ALL_TRACKS
                 val hoverSource = remember { MutableInteractionSource() }
                 val isHovered by hoverSource.collectIsHoveredAsState()
+                val isPressed by hoverSource.collectIsPressedAsState()
                 val rowBg by animateColorAsState(
                     targetValue = when {
                         isSelected -> RgPlayerColors.BackgroundElevatedHighlight
                         isHovered -> RgPlayerColors.BackgroundElevated
                         else -> Color.Transparent
                     },
-                    animationSpec = tween(120),
+                    animationSpec = tween(180),
                     label = "localFilesRowBg",
+                )
+                val indicatorHeight by animateDpAsState(
+                    targetValue = if (isSelected) 26.dp else 0.dp,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "localFilesIndicatorH",
+                )
+                val rowScale by animateFloatAsState(
+                    targetValue = if (isPressed) 0.985f else 1f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "localFilesScale",
                 )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .graphicsLayer { scaleX = rowScale; scaleY = rowScale }
                         .clip(RoundedCornerShape(6.dp))
                         .background(rowBg)
                         .hoverable(hoverSource)
-                        .clickable(onClick = onSelectLocalFiles)
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .clickable(interactionSource = hoverSource, indication = null, onClick = onSelectLocalFiles)
+                        .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(indicatorHeight)
+                            .clip(CircleShape)
+                            .background(RgPlayerColors.BrightAccent),
+                    )
                     Box(
                         modifier = Modifier
                             .size(48.dp)
@@ -1744,32 +1817,54 @@ private fun LibrarySidebar(
                 }
             }
 
-            // Sleek "Folders" Browser item with smooth subtle hover fill
+            // Sleek "Folders" Browser item with animated accent indicator & tactile hover
             item(key = "folders_browser_pinned") {
                 val isSelected = destination == DesktopDestination.FOLDERS
                 val isActivePlayback = playingContext?.type == PlaybackContextType.FOLDER
                 val hoverSource = remember { MutableInteractionSource() }
                 val isHovered by hoverSource.collectIsHoveredAsState()
+                val isPressed by hoverSource.collectIsPressedAsState()
                 val rowBg by animateColorAsState(
                     targetValue = when {
                         isSelected -> RgPlayerColors.BackgroundElevatedHighlight
                         isHovered -> RgPlayerColors.BackgroundElevated
                         else -> Color.Transparent
                     },
-                    animationSpec = tween(120),
+                    animationSpec = tween(180),
                     label = "foldersRowBg",
+                )
+                val indicatorHeight by animateDpAsState(
+                    targetValue = if (isSelected) 26.dp else 0.dp,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium,
+                    ),
+                    label = "foldersIndicatorH",
+                )
+                val rowScale by animateFloatAsState(
+                    targetValue = if (isPressed) 0.985f else 1f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "foldersScale",
                 )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .graphicsLayer { scaleX = rowScale; scaleY = rowScale }
                         .clip(RoundedCornerShape(6.dp))
                         .background(rowBg)
                         .hoverable(hoverSource)
-                        .clickable(onClick = onSelectFolders)
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .clickable(interactionSource = hoverSource, indication = null, onClick = onSelectFolders)
+                        .padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(indicatorHeight)
+                            .clip(CircleShape)
+                            .background(RgPlayerColors.BrightAccent),
+                    )
                     Box(
                         modifier = Modifier
                             .size(48.dp)
@@ -1896,15 +1991,40 @@ private fun SidebarPlaylistRow(
     onDelete: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val hoverSource = remember { MutableInteractionSource() }
+    val isHovered by hoverSource.collectIsHoveredAsState()
+    val isPressed by hoverSource.collectIsPressedAsState()
+    val rowBg by animateColorAsState(
+        targetValue = when {
+            isSelected -> RgPlayerColors.BackgroundElevatedHighlight
+            isHovered -> RgPlayerColors.BackgroundElevated
+            else -> Color.Transparent
+        },
+        animationSpec = tween(180),
+        label = "playlistRowBg",
+    )
+    val indicatorHeight by animateDpAsState(
+        targetValue = if (isSelected) 26.dp else 0.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "playlistIndicatorH",
+    )
+    val rowScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.985f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "playlistRowScale",
+    )
 
     Box {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer { scaleX = rowScale; scaleY = rowScale }
                 .clip(RoundedCornerShape(6.dp))
-                .background(
-                    if (isSelected) RgPlayerColors.BackgroundElevatedHighlight else Color.Transparent,
-                )
+                .background(rowBg)
+                .hoverable(hoverSource)
                 .pointerInput(playlist.id) {
                     awaitPointerEventScope {
                         while (true) {
@@ -1915,11 +2035,18 @@ private fun SidebarPlaylistRow(
                         }
                     }
                 }
-                .clickable(onClick = onClick)
-                .padding(horizontal = 8.dp, vertical = 7.dp),
+                .clickable(interactionSource = hoverSource, indication = null, onClick = onClick)
+                .padding(start = 4.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(indicatorHeight)
+                    .clip(CircleShape)
+                    .background(RgPlayerColors.BrightAccent),
+            )
             PlaylistCollageArtwork(
                 coverPaths = coverPaths,
                 fallbackTitle = playlist.name,
@@ -4003,7 +4130,15 @@ private fun RightSidePanel(
         ) {
             AnimatedContent(
                 targetState = mode,
-                transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(90)) },
+                transitionSpec = {
+                    val forward = targetState.ordinal >= initialState.ordinal
+                    val enterSlide = if (forward) { width: Int -> width / 8 } else { width: Int -> -width / 8 }
+                    val exitSlide = if (forward) { width: Int -> -width / 10 } else { width: Int -> width / 10 }
+                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                        slideInHorizontally(tween(240, easing = FastOutSlowInEasing), initialOffsetX = enterSlide)) togetherWith
+                        (fadeOut(tween(140, easing = FastOutSlowInEasing)) +
+                            slideOutHorizontally(tween(180, easing = FastOutSlowInEasing), targetOffsetX = exitSlide))
+                },
                 label = "rightPanelContent",
             ) { targetMode ->
             when (targetMode) {
@@ -4408,64 +4543,77 @@ private fun DesktopBottomPlayerBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Left (30%): 56.dp rounded (4.dp) cover + Title (14.sp) + Artist (11.sp) + subtle Add icon
-        Row(
+        AnimatedContent(
+            targetState = currentTrack,
+            contentKey = { it?.id },
+            transitionSpec = {
+                (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                    slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 4 } +
+                    scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.96f)) togetherWith
+                    (fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 5 })
+            },
+            label = "bottomBarTrack",
             modifier = Modifier
                 .weight(0.30f)
                 .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (currentTrack != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .clickable { onToggleRightPanel(RightPanelMode.NOW_PLAYING) },
-                ) {
-                    TrackArtwork(
-                        artworkPath = currentTrack.artworkPath,
-                        title = currentTrack.title,
-                        size = 56.dp,
-                        cornerRadius = 4.dp,
-                    )
-                }
+        ) { animatedTrack ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (animatedTrack != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { onToggleRightPanel(RightPanelMode.NOW_PLAYING) },
+                    ) {
+                        TrackArtwork(
+                            artworkPath = animatedTrack.artworkPath,
+                            title = animatedTrack.title,
+                            size = 56.dp,
+                            cornerRadius = 4.dp,
+                        )
+                    }
 
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = currentTrack.title,
-                        color = RgPlayerColors.EssentialBase,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = currentTrack.artist.ifBlank { "Unknown Artist" },
-                        color = RgPlayerColors.EssentialSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    playback.errorMessage?.let { err ->
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
                         Text(
-                            text = err,
-                            color = RgPlayerColors.Negative,
-                            fontSize = 10.sp,
+                            text = animatedTrack.title,
+                            color = RgPlayerColors.EssentialBase,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        Text(
+                            text = animatedTrack.artist.ifBlank { "Unknown Artist" },
+                            color = RgPlayerColors.EssentialSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        playback.errorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                color = RgPlayerColors.Negative,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                }
 
-                PlayerBarIconButton(
-                    icon = Icons.Rounded.AddCircleOutline,
-                    contentDescription = "Add to playlist",
-                    active = false,
-                    iconSize = 18.dp,
-                    onClick = onAddToPlaylist,
-                )
+                    PlayerBarIconButton(
+                        icon = Icons.Rounded.AddCircleOutline,
+                        contentDescription = "Add to playlist",
+                        active = false,
+                        iconSize = 18.dp,
+                        onClick = onAddToPlaylist,
+                    )
+                }
             }
         }
 

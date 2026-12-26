@@ -19,6 +19,8 @@ enum class UpdatePlatform {
     ANDROID_UNIVERSAL,
     WINDOWS,
     MACOS,
+    MACOS_ARM64,
+    MACOS_X64,
     LINUX,
 }
 
@@ -222,7 +224,24 @@ class UpdateCheckerService(
                         ?: findByContains("windows", ".msi")
                         ?: fallbackReleaseUrl
 
-                UpdatePlatform.MACOS, UpdatePlatform.LINUX -> fallbackReleaseUrl
+                UpdatePlatform.MACOS_ARM64 ->
+                    findByExact("RG-Player-macos-arm64.dmg")
+                        ?: findByContains("macos-arm64", ".dmg")
+                        ?: findByContains("macos", ".dmg")
+                        ?: fallbackReleaseUrl
+
+                UpdatePlatform.MACOS_X64 ->
+                    findByExact("RG-Player-macos-x64.dmg")
+                        ?: findByContains("macos-x64", ".dmg")
+                        ?: findByContains("macos", ".dmg")
+                        ?: fallbackReleaseUrl
+
+                UpdatePlatform.MACOS ->
+                    findByExact("RG-Player-macos-arm64.dmg")
+                        ?: findByContains("macos", ".dmg")
+                        ?: fallbackReleaseUrl
+
+                UpdatePlatform.LINUX -> fallbackReleaseUrl
             }
         }
     }

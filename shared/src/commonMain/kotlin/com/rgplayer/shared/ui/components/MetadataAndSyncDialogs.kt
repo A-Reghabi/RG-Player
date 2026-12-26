@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
@@ -81,6 +82,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -108,6 +110,42 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
+private fun DialogOrFullScreenHost(
+    fullScreen: Boolean,
+    dismissEnabled: Boolean,
+    onDismiss: () -> Unit,
+    dialogModifier: Modifier,
+    fullScreenModifier: Modifier = Modifier,
+    dialogCornerRadius: Dp = RgPlayerDimens.SheetCornerRadius,
+    content: @Composable () -> Unit,
+) {
+    if (fullScreen) {
+        Surface(
+            color = RgPlayerColors.BackgroundElevated,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(fullScreenModifier),
+        ) {
+            content()
+        }
+    } else {
+        Dialog(
+            onDismissRequest = { if (dismissEnabled) onDismiss() },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(dialogCornerRadius),
+                color = RgPlayerColors.BackgroundElevated,
+                tonalElevation = 8.dp,
+                modifier = dialogModifier,
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
 fun MetadataFixerDialog(
     track: Track,
     proposals: List<MetadataProposal>,
@@ -118,6 +156,8 @@ fun MetadataFixerDialog(
     onDownloadArtwork: suspend (String) -> Pair<ByteArray, String>?,
     onApply: (MetadataPatch) -> Unit,
     onDismiss: () -> Unit,
+    fullScreen: Boolean = false,
+    fullScreenModifier: Modifier = Modifier,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val sanitizedSuggestion = remember(track) { MetadataSanitizer.sanitizeTrack(track) }
@@ -182,39 +222,51 @@ fun MetadataFixerDialog(
 
     val canApply = anyApproved && !isApplying && (!isSelectedLowConfidence || lowConfidenceOverrideConfirmed)
 
-    Dialog(
-        onDismissRequest = { if (!isApplying) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    DialogOrFullScreenHost(
+        fullScreen = fullScreen,
+        dismissEnabled = !isApplying,
+        onDismiss = onDismiss,
+        dialogModifier = Modifier
+            .fillMaxWidth(0.94f)
+            .widthIn(max = 700.dp)
+            .heightIn(max = 780.dp),
+        fullScreenModifier = fullScreenModifier,
     ) {
-        Surface(
-            shape = RoundedCornerShape(RgPlayerDimens.SheetCornerRadius),
-            color = RgPlayerColors.BackgroundElevated,
-            tonalElevation = 8.dp,
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 700.dp)
-                .heightIn(max = 780.dp),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = if (fullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 // Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
+                        .padding(
+                            start = if (fullScreen) 8.dp else 20.dp,
+                            end = 12.dp,
+                            top = if (fullScreen) 10.dp else 16.dp,
+                            bottom = 10.dp,
+                        ),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (fullScreen) 4.dp else 10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoFixHigh,
-                            contentDescription = null,
-                            tint = RgPlayerColors.BrightAccent,
-                            modifier = Modifier.size(22.dp),
-                        )
+                        if (fullScreen) {
+                            IconButton(onClick = { if (!isApplying) onDismiss() }, enabled = !isApplying) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = RgPlayerColors.EssentialBase,
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = null,
+                                tint = RgPlayerColors.BrightAccent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                         Column {
                             Text(
                                 text = "Fix Metadata & Cover",
@@ -230,12 +282,14 @@ fun MetadataFixerDialog(
                             )
                         }
                     }
-                    IconButton(onClick = { if (!isApplying) onDismiss() }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = RgPlayerColors.EssentialSecondary,
-                        )
+                    if (!fullScreen) {
+                        IconButton(onClick = { if (!isApplying) onDismiss() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = RgPlayerColors.EssentialSecondary,
+                            )
+                        }
                     }
                 }
 
@@ -986,7 +1040,6 @@ fun MetadataFixerDialog(
                         Text("Confirm & Apply", fontWeight = FontWeight.Bold)
                     }
                 }
-            }
         }
     }
 }
@@ -1084,45 +1137,66 @@ fun SyncAndBackupDialog(
     onChooseSyncFolder: (() -> Unit)? = null,
     onSyncFolderNow: (() -> Unit)? = null,
     onDisconnectSyncFolder: (() -> Unit)? = null,
+    fullScreen: Boolean = false,
+    fullScreenModifier: Modifier = Modifier,
 ) {
     var clientIdInput by remember(googleClientId) { mutableStateOf(googleClientId.orEmpty()) }
     val isDriveConnected = !syncStatus.accountEmail.isNullOrBlank()
     val hasAnyGoogleClientId = hasBuiltInGoogleClientId || !googleClientId.isNullOrBlank()
     var showAdvancedOAuth by remember(hasAnyGoogleClientId) { mutableStateOf(!hasAnyGoogleClientId) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    DialogOrFullScreenHost(
+        fullScreen = fullScreen,
+        dismissEnabled = true,
+        onDismiss = onDismiss,
+        dialogModifier = Modifier
+            .fillMaxWidth(0.94f)
+            .widthIn(max = 640.dp)
+            .heightIn(max = 780.dp),
+        fullScreenModifier = fullScreenModifier,
     ) {
-        Surface(
-            shape = RoundedCornerShape(RgPlayerDimens.SheetCornerRadius),
-            color = RgPlayerColors.BackgroundElevated,
-            tonalElevation = 8.dp,
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 640.dp)
-                .heightIn(max = 780.dp),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = if (fullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 // Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
+                        .padding(
+                            start = if (fullScreen) 8.dp else 20.dp,
+                            end = 12.dp,
+                            top = if (fullScreen) 10.dp else 16.dp,
+                            bottom = 10.dp,
+                        ),
                 ) {
-                    Text(
-                        text = "Settings, Library & Sync",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = RgPlayerColors.EssentialBase,
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = RgPlayerColors.EssentialSecondary,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (fullScreen) {
+                            IconButton(onClick = onDismiss) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = RgPlayerColors.EssentialBase,
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        Text(
+                            text = if (fullScreen) "Sync & Cloud Backup" else "Settings, Library & Sync",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = RgPlayerColors.EssentialBase,
                         )
+                    }
+                    if (!fullScreen) {
+                        IconButton(onClick = onDismiss) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = RgPlayerColors.EssentialSecondary,
+                            )
+                        }
                     }
                 }
 
@@ -2104,26 +2178,27 @@ fun SyncAndBackupDialog(
                     }
                 }
 
-                HorizontalDivider(color = RgPlayerColors.Divider)
+                if (!fullScreen) {
+                    HorizontalDivider(color = RgPlayerColors.Divider)
 
-                Row(
-                    horizontalArrangement = Arrangement.End,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                ) {
-                    Button(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = RgPlayerColors.BrightAccent,
-                            contentColor = RgPlayerColors.OnBrightAccent,
-                        ),
+                    Row(
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
                     ) {
-                        Text("Done", fontWeight = FontWeight.Bold)
+                        Button(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RgPlayerColors.BrightAccent,
+                                contentColor = RgPlayerColors.OnBrightAccent,
+                            ),
+                        ) {
+                            Text("Done", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
-            }
         }
     }
 }
@@ -2153,6 +2228,8 @@ fun BatchMetadataFixerDialog(
     onInspectSingleTrack: (Track) -> Unit,
     onDismiss: () -> Unit,
     playlistTracksProvider: (String) -> List<Track> = { emptyList() },
+    fullScreen: Boolean = false,
+    fullScreenModifier: Modifier = Modifier,
 ) {
     val initialMode = remember(batchState.initialPlaylistId, batchState.initialFolderPrefix) {
         when {
@@ -2244,37 +2321,54 @@ fun BatchMetadataFixerDialog(
 
     val isBusy = batchState.isScanning || batchState.isApplying
 
-    Dialog(
-        onDismissRequest = { if (!isBusy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    DialogOrFullScreenHost(
+        fullScreen = fullScreen,
+        dismissEnabled = !isBusy,
+        onDismiss = onDismiss,
+        dialogModifier = Modifier
+            .widthIn(max = 780.dp)
+            .heightIn(max = 820.dp)
+            .fillMaxWidth(0.95f),
+        fullScreenModifier = fullScreenModifier,
+        dialogCornerRadius = 16.dp,
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = RgPlayerColors.BackgroundElevated,
-            tonalElevation = 8.dp,
-            modifier = Modifier
-                .widthIn(max = 780.dp)
-                .heightIn(max = 820.dp)
-                .fillMaxWidth(0.95f),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = if (fullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
                 // Header
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                        .padding(
+                            start = if (fullScreen) 8.dp else 20.dp,
+                            end = if (fullScreen) 16.dp else 20.dp,
+                            top = if (fullScreen) 10.dp else 16.dp,
+                            bottom = if (fullScreen) 12.dp else 16.dp,
+                        ),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoFixHigh,
-                        contentDescription = null,
-                        tint = RgPlayerColors.BrightAccent,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    if (fullScreen) {
+                        IconButton(
+                            onClick = onDismiss,
+                            enabled = !isBusy,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = RgPlayerColors.EssentialBase,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoFixHigh,
+                            contentDescription = null,
+                            tint = RgPlayerColors.BrightAccent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Batch Fix Metadata & Covers",
+                            text = if (fullScreen) "Batch Fix Tags & Covers" else "Batch Fix Metadata & Covers",
                             style = MaterialTheme.typography.titleLarge,
                             color = RgPlayerColors.EssentialBase,
                         )
@@ -2285,15 +2379,17 @@ fun BatchMetadataFixerDialog(
                             color = RgPlayerColors.EssentialSecondary,
                         )
                     }
-                    IconButton(
-                        onClick = onDismiss,
-                        enabled = !isBusy,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Close",
-                            tint = RgPlayerColors.EssentialSecondary,
-                        )
+                    if (!fullScreen) {
+                        IconButton(
+                            onClick = onDismiss,
+                            enabled = !isBusy,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = RgPlayerColors.EssentialSecondary,
+                            )
+                        }
                     }
                 }
 
@@ -2471,7 +2567,7 @@ fun BatchMetadataFixerDialog(
                 // Results Review List
                 Column(
                     modifier = Modifier
-                        .weight(1f, fill = false)
+                        .weight(1f, fill = fullScreen)
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2651,7 +2747,6 @@ fun BatchMetadataFixerDialog(
                         }
                     }
                 }
-            }
         }
     }
 }

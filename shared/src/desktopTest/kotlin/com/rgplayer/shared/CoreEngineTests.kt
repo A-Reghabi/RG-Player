@@ -1296,6 +1296,8 @@ class CoreEngineTests {
             GitHubReleaseAsset("RG-Player-android-armeabi-v7a.apk", "https://example.com/armv7.apk"),
             GitHubReleaseAsset("RG-Player-android-universal.apk", "https://example.com/universal.apk"),
             GitHubReleaseAsset("RG-Player-windows-setup.exe", "https://example.com/setup.exe"),
+            GitHubReleaseAsset("RG-Player-macos-arm64.dmg", "https://example.com/macos-arm64.dmg"),
+            GitHubReleaseAsset("RG-Player-macos-x64.dmg", "https://example.com/macos-x64.dmg"),
         )
         val fallback = "https://github.com/A-Reghabi/RG-Player/releases/latest"
 
@@ -1303,7 +1305,10 @@ class CoreEngineTests {
         assertEquals("https://example.com/armv7.apk", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.ANDROID_ARMV7, fallback))
         assertEquals("https://example.com/universal.apk", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.ANDROID_UNIVERSAL, fallback))
         assertEquals("https://example.com/setup.exe", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.WINDOWS, fallback))
-        assertEquals(fallback, UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.MACOS, fallback))
+        assertEquals("https://example.com/macos-arm64.dmg", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.MACOS_ARM64, fallback))
+        assertEquals("https://example.com/macos-x64.dmg", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.MACOS_X64, fallback))
+        assertEquals("https://example.com/macos-arm64.dmg", UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.MACOS, fallback))
+        assertEquals(fallback, UpdateCheckerService.selectDownloadUrl(assets, UpdatePlatform.LINUX, fallback))
     }
 
     // 20. Built-in developer Google OAuth defaults work out-of-the-box and allow custom override

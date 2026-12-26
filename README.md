@@ -39,8 +39,9 @@ All links below always point to the **latest release** automatically — you can
 | **Android** (8.0+) | **ARMv7 (`armeabi-v7a`)** | [![ARMv7 APK](https://img.shields.io/badge/Download-ARMv7_APK-157DC4?style=for-the-badge&logo=android&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-android-armeabi-v7a.apk) | Older 32-bit Android devices |
 | **Windows** (10/11) | **Setup (`.exe`)** | [![Windows EXE](https://img.shields.io/badge/Download-Setup_EXE-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-setup.exe) | Standard Windows installer with shortcuts |
 | **Windows** (10/11) | **MSI Installer (`.msi`)** | [![Windows MSI](https://img.shields.io/badge/Download-Installer_MSI-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-setup.msi) | Windows Installer package |
-| **Windows** (10/11) | **Portable (`.zip`)** | [![Windows Portable](https://img.shields.io/badge/Download-Portable_ZIP-102A46?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-portable.zip) | No installation — extract & run `RG Player.exe` |
-| **macOS** | **Source Build** | [![Build on macOS](https://img.shields.io/badge/Run-From_Source-2A2A2A?style=for-the-badge&logo=apple&logoColor=white)](#build-from-source) | Run via Gradle (`sh ./gradlew :desktopApp:run`) |
+| **Windows** (10/11) | **Portable (`.zip`)** | [![Windows Portable](https://img.shields.io/badge/Download-Portable_ZIP-102A46?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-portable.zip) | No installation — extracts cleanly into `RG Player/` folder |
+| **macOS** (Apple Silicon) | **Apple Silicon (`.dmg`)** | [![macOS ARM64 DMG](https://img.shields.io/badge/Download-macOS_ARM64_DMG-2A2A2A?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-macos-arm64.dmg) | M1 / M2 / M3 / M4 Macs — right-click → Open on first launch |
+| **macOS** (Intel) | **Intel x64 (`.dmg`)** | [![macOS Intel DMG](https://img.shields.io/badge/Download-macOS_Intel_DMG-3A3A3A?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-macos-x64.dmg) | Intel-based Macs — right-click → Open on first launch |
 
 <p align="center">
   Looking for older versions or versioned filenames? Browse <a href="https://github.com/A-Reghabi/RG-Player/releases">all releases</a>.
@@ -83,7 +84,7 @@ Swipe two songs into the queue while a playlist is on shuffle. RG Player plays y
 
 Export a `.rgplayer` backup on one device and import it on the other. It carries playlists, artwork, track details and saved lyrics — without exporting any account tokens. **Copy the audio files separately** and scan them on the second device. RG Player matches tracks by file content, even when the folder names differ.
 
-Playback and local backups work offline. Online lyrics and tag searches need internet access. Optional Google Drive sync requires a Google OAuth client ID and sign-in.
+Playback and local backups work offline. You can also connect an **Auto-Sync Folder** (e.g., Syncthing, OneDrive, iCloud Drive, or Google Drive Desktop) with zero login, or use **1-click Google Drive Sync** (`drive.appdata` private app folder). Online lyrics and tag searches need internet access.
 
 ## Build from source
 
@@ -111,7 +112,7 @@ Run these commands from the repository root. On macOS, use `sh ./gradlew` in pla
 .\gradlew.bat :desktopApp:packageDistributionForCurrentOS
 ```
 
-The [build workflow](.github/workflows/build.yml) runs the shared tests before packaging Android and Windows. Pushing a version tag such as `v1.0.0` automatically publishes both versioned and stable-name assets to GitHub Releases so every download link in this README stays up to date.
+The [build workflow](.github/workflows/build.yml) runs the shared tests before packaging Android, Windows and macOS. Pushing a version tag such as `v1.2.0` automatically publishes both versioned and stable-name assets to GitHub Releases so every download link in this README stays up to date.
 
 </details>
 

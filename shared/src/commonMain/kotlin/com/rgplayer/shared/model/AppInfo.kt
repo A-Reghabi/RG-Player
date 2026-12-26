@@ -2,7 +2,7 @@ package com.rgplayer.shared.model
 
 object RgPlayerAppInfo {
     const val APP_NAME = "RG Player"
-    const val VERSION_NAME = "1.1.0"
+    const val VERSION_NAME = "1.2.0"
     const val TAGLINE = "Local-first cross-platform music player"
     const val CREATOR_NAME = "A-Reghabi"
     const val GITHUB_OWNER = "A-Reghabi"

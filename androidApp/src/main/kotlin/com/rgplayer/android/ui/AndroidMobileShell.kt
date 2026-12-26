@@ -337,9 +337,14 @@ fun AndroidMobileShell(
     }
 
     // Handle system back button cleanly across layers.
-    BackHandler(enabled = drawerState.isOpen || showSettingsSheet || showQueueSheet || showNowPlaying || selectedFolderPath != null || detailRoute != null || activeTab != MobileTab.HOME) {
+    val hasFullScreenDrawerPage =
+        showSettingsSheet || showSyncDialog || uiState.batchMetadataState.isOpen || uiState.metadataTargetTrack != null
+    BackHandler(enabled = drawerState.isOpen || hasFullScreenDrawerPage || showQueueSheet || showNowPlaying || selectedFolderPath != null || detailRoute != null || activeTab != MobileTab.HOME) {
         when {
             drawerState.isOpen -> coroutineScope.launch { drawerState.close() }
+            uiState.metadataTargetTrack != null -> if (!uiState.isApplyingMetadata) store.closeMetadataFixer()
+            uiState.batchMetadataState.isOpen -> if (!uiState.batchMetadataState.isScanning && !uiState.batchMetadataState.isApplying) store.closeBatchMetadataFixer()
+            showSyncDialog -> showSyncDialog = false
             showSettingsSheet -> showSettingsSheet = false
             showQueueSheet -> showQueueSheet = false
             showNowPlaying -> showNowPlaying = false
@@ -358,7 +363,7 @@ fun AndroidMobileShell(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = !showNowPlaying && !showSettingsSheet,
+        gesturesEnabled = !showNowPlaying && !hasFullScreenDrawerPage,
         scrimColor = Color(0xB3000000),
         drawerContent = {
             ModalDrawerSheet(
@@ -743,6 +748,112 @@ fun AndroidMobileShell(
             )
         }
 
+        // Full-Screen Sync & Cloud Backup Page (matches Spotify full-screen drawer destinations)
+        AnimatedVisibility(
+            visible = showSyncDialog,
+            enter = slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(190)) { it / 4 } + fadeOut(tween(150)),
+        ) {
+            SyncAndBackupDialog(
+                syncStatus = uiState.syncStatus,
+                libraryRoots = uiState.libraryRoots,
+                scanProgress = uiState.scanProgress,
+                googleClientId = googleClientId,
+                onAddFolder = onPickMusicFolder,
+                onAddMediaStore = onAddMediaStore,
+                onRemoveFolder = { uri -> store.removeLibraryRoot(uri) },
+                onRescan = { store.rescanLibrary() },
+                onExportLocalBackup = onExportLocalBackup,
+                onImportLocalBackup = onImportLocalBackup,
+                onSaveGoogleClientId = { clientId ->
+                    googleClientId = clientId
+                    store.configureGoogleDriveClient(clientId)
+                },
+                onConnectGoogleDrive = onConnectGoogleDrive,
+                onSyncGoogleDriveNow = { store.syncWithGoogleDrive() },
+                onDisconnectGoogleDrive = { store.disconnectGoogleDrive() },
+                onDismiss = { showSyncDialog = false },
+                accentTheme = uiState.accentTheme,
+                onSelectAccentTheme = { store.setAccentTheme(it) },
+                watermarkedTrackCount = store.getWatermarkedTrackCount(),
+                onCleanWebsiteWatermarks = { store.cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles = true) },
+                updateCheckState = uiState.updateCheckState,
+                onCheckUpdates = { store.checkForUpdates(detectAndroidUpdatePlatform()) },
+                hasBuiltInGoogleClientId = store.hasBuiltInGoogleClientId,
+                syncFolderName = uiState.syncFolderName,
+                syncFolderLastSyncedAt = uiState.syncFolderLastSyncedAt,
+                isFolderSyncing = uiState.isFolderSyncing,
+                onChooseSyncFolder = onPickSyncFolder,
+                onSyncFolderNow = { store.syncWithFolder() },
+                onDisconnectSyncFolder = { store.clearSyncFolder() },
+                fullScreen = true,
+                fullScreenModifier = Modifier.statusBarsPadding().navigationBarsPadding(),
+            )
+        }
+
+        // Full-Screen Batch Metadata & Artwork Fixer Page
+        AnimatedVisibility(
+            visible = uiState.batchMetadataState.isOpen,
+            enter = slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(190)) { it / 4 } + fadeOut(tween(150)),
+        ) {
+            val folderPrefixes = remember(uiState.libraryRoots, uiState.allTracks) {
+                store.getAvailableFolderPrefixes()
+            }
+            BatchMetadataFixerDialog(
+                batchState = uiState.batchMetadataState,
+                allTracks = uiState.allTracks,
+                playlists = uiState.playlists,
+                folderPrefixes = folderPrefixes,
+                onStartScan = { tracks, scopeLabel ->
+                    store.startBatchMetadataScan(tracks, scopeLabel)
+                },
+                onSetItemAction = { trackId, action ->
+                    store.setBatchItemAction(trackId, action)
+                },
+                onApplyAll = { writeToAudioFiles ->
+                    store.applyBatchMetadataChanges(writeToAudioFiles)
+                },
+                onInspectSingleTrack = { track ->
+                    store.closeBatchMetadataFixer()
+                    store.openMetadataFixer(track)
+                },
+                onDismiss = { store.closeBatchMetadataFixer() },
+                playlistTracksProvider = { pid ->
+                    store.repository
+                        .getPlaylistTrackEntries(pid, PlaylistSortOrder.CUSTOM, SortDirection.ASC)
+                        .map { it.track }
+                },
+                fullScreen = true,
+                fullScreenModifier = Modifier.statusBarsPadding().navigationBarsPadding(),
+            )
+        }
+
+        // Full-Screen Single-Track Metadata & Artwork Fixer Page
+        AnimatedVisibility(
+            visible = uiState.metadataTargetTrack != null,
+            enter = slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180)),
+            exit = slideOutHorizontally(tween(190)) { it / 4 } + fadeOut(tween(150)),
+        ) {
+            uiState.metadataTargetTrack?.let { targetTrack ->
+                MetadataFixerDialog(
+                    track = targetTrack,
+                    proposals = uiState.metadataProposals,
+                    isLookingUp = uiState.isLookingUpMetadata,
+                    isApplying = uiState.isApplyingMetadata,
+                    errorMessage = uiState.metadataError,
+                    onLookup = { title, artist, album ->
+                        store.lookupMetadataProposals(title = title, artist = artist, album = album)
+                    },
+                    onDownloadArtwork = { url -> store.downloadProposalArtwork(url) },
+                    onApply = { patch -> store.applyApprovedMetadata(targetTrack, patch) },
+                    onDismiss = { store.closeMetadataFixer() },
+                    fullScreen = true,
+                    fullScreenModifier = Modifier.statusBarsPadding().navigationBarsPadding(),
+                )
+            }
+        }
+
         // Full-Screen Permission Rationale Onboarding Overlay
         AnimatedVisibility(
             visible = showPermissionOnboarding,
@@ -916,92 +1027,6 @@ fun AndroidMobileShell(
                 }
             },
             onDismiss = { addToPlaylistTrack = null },
-        )
-    }
-
-    // Manual-Approval Metadata & Artwork Fixer Dialog
-    uiState.metadataTargetTrack?.let { targetTrack ->
-        MetadataFixerDialog(
-            track = targetTrack,
-            proposals = uiState.metadataProposals,
-            isLookingUp = uiState.isLookingUpMetadata,
-            isApplying = uiState.isApplyingMetadata,
-            errorMessage = uiState.metadataError,
-            onLookup = { title, artist, album ->
-                store.lookupMetadataProposals(title = title, artist = artist, album = album)
-            },
-            onDownloadArtwork = { url -> store.downloadProposalArtwork(url) },
-            onApply = { patch -> store.applyApprovedMetadata(targetTrack, patch) },
-            onDismiss = { store.closeMetadataFixer() },
-        )
-    }
-
-    // Batch Metadata & Artwork Fixer Dialog
-    if (uiState.batchMetadataState.isOpen) {
-        val folderPrefixes = remember(uiState.libraryRoots, uiState.allTracks) {
-            store.getAvailableFolderPrefixes()
-        }
-        BatchMetadataFixerDialog(
-            batchState = uiState.batchMetadataState,
-            allTracks = uiState.allTracks,
-            playlists = uiState.playlists,
-            folderPrefixes = folderPrefixes,
-            onStartScan = { tracks, scopeLabel ->
-                store.startBatchMetadataScan(tracks, scopeLabel)
-            },
-            onSetItemAction = { trackId, action ->
-                store.setBatchItemAction(trackId, action)
-            },
-            onApplyAll = { writeToAudioFiles ->
-                store.applyBatchMetadataChanges(writeToAudioFiles)
-            },
-            onInspectSingleTrack = { track ->
-                store.closeBatchMetadataFixer()
-                store.openMetadataFixer(track)
-            },
-            onDismiss = { store.closeBatchMetadataFixer() },
-            playlistTracksProvider = { pid ->
-                store.repository
-                    .getPlaylistTrackEntries(pid, PlaylistSortOrder.CUSTOM, SortDirection.ASC)
-                    .map { it.track }
-            },
-        )
-    }
-
-    // Sync, Backup & Library Folders Dialog
-    if (showSyncDialog) {
-        SyncAndBackupDialog(
-            syncStatus = uiState.syncStatus,
-            libraryRoots = uiState.libraryRoots,
-            scanProgress = uiState.scanProgress,
-            googleClientId = googleClientId,
-            onAddFolder = onPickMusicFolder,
-            onAddMediaStore = onAddMediaStore,
-            onRemoveFolder = { uri -> store.removeLibraryRoot(uri) },
-            onRescan = { store.rescanLibrary() },
-            onExportLocalBackup = onExportLocalBackup,
-            onImportLocalBackup = onImportLocalBackup,
-            onSaveGoogleClientId = { clientId ->
-                googleClientId = clientId
-                store.configureGoogleDriveClient(clientId)
-            },
-            onConnectGoogleDrive = onConnectGoogleDrive,
-            onSyncGoogleDriveNow = { store.syncWithGoogleDrive() },
-            onDisconnectGoogleDrive = { store.disconnectGoogleDrive() },
-            onDismiss = { showSyncDialog = false },
-            accentTheme = uiState.accentTheme,
-            onSelectAccentTheme = { store.setAccentTheme(it) },
-            watermarkedTrackCount = store.getWatermarkedTrackCount(),
-            onCleanWebsiteWatermarks = { store.cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles = true) },
-            updateCheckState = uiState.updateCheckState,
-            onCheckUpdates = { store.checkForUpdates(detectAndroidUpdatePlatform()) },
-            hasBuiltInGoogleClientId = store.hasBuiltInGoogleClientId,
-            syncFolderName = uiState.syncFolderName,
-            syncFolderLastSyncedAt = uiState.syncFolderLastSyncedAt,
-            isFolderSyncing = uiState.isFolderSyncing,
-            onChooseSyncFolder = onPickSyncFolder,
-            onSyncFolderNow = { store.syncWithFolder() },
-            onDisconnectSyncFolder = { store.clearSyncFolder() },
         )
     }
 }

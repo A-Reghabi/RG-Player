@@ -43,8 +43,9 @@
 | **اندروید** (۸ به بالا) | **ARMv7 (`armeabi-v7a`)** | [![ARMv7 APK](https://img.shields.io/badge/دانلود-ARMv7_APK-157DC4?style=for-the-badge&logo=android&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-android-armeabi-v7a.apk) | گوشی‌های قدیمی‌تر ۳۲بیتی |
 | **ویندوز** (۱۰ و ۱۱) | **نصاب (`.exe`)** | [![Windows EXE](https://img.shields.io/badge/دانلود-Setup_EXE-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-setup.exe) | نصاب استاندارد ویندوز با میانبر منو و دسکتاپ |
 | **ویندوز** (۱۰ و ۱۱) | **بستهٔ نصبی (`.msi`)** | [![Windows MSI](https://img.shields.io/badge/دانلود-Installer_MSI-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-setup.msi) | بستهٔ نصب استاندارد Windows Installer |
-| **ویندوز** (۱۰ و ۱۱) | **پرتابل (`.zip`)** | [![Windows Portable](https://img.shields.io/badge/دانلود-Portable_ZIP-102A46?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-portable.zip) | بدون نیاز به نصب — از فشرده خارج و `RG Player.exe` را اجرا کنید |
-| **مک (macOS)** | **اجرا از سورس** | [![ساخت روی مک](https://img.shields.io/badge/اجرا-از_سورس-2A2A2A?style=for-the-badge&logo=apple&logoColor=white)](#build) | اجرا با Gradle (`sh ./gradlew :desktopApp:run`) |
+| **ویندوز** (۱۰ و ۱۱) | **پرتابل (`.zip`)** | [![Windows Portable](https://img.shields.io/badge/دانلود-Portable_ZIP-102A46?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-windows-portable.zip) | بدون نیاز به نصب — مستقیم داخل پوشهٔ `RG Player` استخراج می‌شود |
+| **مک (Apple Silicon)** | **مک اپل سیلیکون (`.dmg`)** | [![macOS ARM64 DMG](https://img.shields.io/badge/دانلود-macOS_ARM64_DMG-2A2A2A?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-macos-arm64.dmg) | مک‌های M1 / M2 / M3 / M4 — بار اول راست‌کلیک ← Open بزنید |
+| **مک (Intel)** | **مک اینتل (`.dmg`)** | [![macOS Intel DMG](https://img.shields.io/badge/دانلود-macOS_Intel_DMG-3A3A3A?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/A-Reghabi/RG-Player/releases/latest/download/RG-Player-macos-x64.dmg) | مک‌های پردازندهٔ Intel — بار اول راست‌کلیک ← Open بزنید |
 
 <p align="center">
   به دنبال نسخه‌های قبلی یا فایل‌های دارای شمارهٔ نسخه هستید؟ <a href="https://github.com/A-Reghabi/RG-Player/releases">مشاهدهٔ همهٔ انتشارها</a>.
@@ -91,7 +92,7 @@
 
 از کتابخانهٔ خود یک فایل پشتیبان با پسوند <code dir="ltr">.rgplayer</code> بگیرید و آن را در دستگاه دوم وارد کنید. این فایل شامل پلی‌لیست‌ها، کاورها، مشخصات آهنگ‌ها و متن‌های ذخیره‌شده است (و هیچ توکن یا اطلاعات ورود حسابی در آن ذخیره نمی‌شود). **فایل‌های صوتی را جداگانه کپی کنید** و پوشهٔ موسیقی را در دستگاه دوم اسکن کنید. برنامه آهنگ‌ها را از روی محتوای فایل می‌شناسد، حتی اگر نام پوشه‌ها فرق کند.
 
-پخش موسیقی و پشتیبان‌گیری محلی به اینترنت نیاز ندارند. برای دریافت متن و جست‌وجوی آنلاین مشخصات آهنگ باید به اینترنت وصل باشید. همگام‌سازی با گوگل درایو اختیاری است و به <span dir="ltr">Google OAuth Client ID</span> و ورود به حساب گوگل نیاز دارد.
+پخش موسیقی و پشتیبان‌گیری محلی به اینترنت نیاز ندارند. همچنین می‌توانید بدون نیاز به ورود حساب، یک **پوشهٔ همگام‌سازی خودکار (Auto-Sync Folder)** (مانند Syncthing، OneDrive، iCloud یا Google Drive Desktop) انتخاب کنید یا با یک کلیک به **گوگل درایو** (`drive.appdata` پوشهٔ مخفی اختصاصی برنامه) متصل شوید. برای دریافت متن و جست‌وجوی آنلاین مشخصات آهنگ باید به اینترنت وصل باشید.
 
 <a name="build"></a>
 
@@ -129,7 +130,7 @@
 
 </div>
 
-[گردش کار ساخت برنامه](.github/workflows/build.yml) پیش از ساخت بسته‌های اندروید و ویندوز، تست‌های مشترک را اجرا می‌کند. با ارسال تگ نسخه مانند `v1.0.0`، گیت‌هاب هم فایل‌های شماره‌دار و هم نسخه‌های با نام ثابت را منتشر می‌کند تا تمام لینک‌های جدول دانلود همیشه خودکار به‌روز بمانند.
+[گردش کار ساخت برنامه](.github/workflows/build.yml) پیش از ساخت بسته‌های اندروید، ویندوز و مک، تست‌های مشترک را اجرا می‌کند. با ارسال تگ نسخه مانند `v1.2.0`، گیت‌هاب هم فایل‌های شماره‌دار و هم نسخه‌های با نام ثابت را منتشر می‌کند تا تمام لینک‌های جدول دانلود همیشه خودکار به‌روز بمانند.
 
 </details>
 
