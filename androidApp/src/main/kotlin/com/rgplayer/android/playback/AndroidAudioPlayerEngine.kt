@@ -11,10 +11,13 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -181,12 +184,16 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
         )
     }
 
+    @OptIn(UnstableApi::class)
     private fun createFallbackPlayer(): ExoPlayer {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
         return ExoPlayer.Builder(appContext)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(appContext, extractorsFactory))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -441,11 +448,23 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
             }
         }
 
-        return MediaItem.Builder()
+        val itemBuilder = MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(mediaUri)
             .setMediaMetadata(metadataBuilder.build())
-            .build()
+
+        resolveExplicitMimeType(track.fileName)?.let { itemBuilder.setMimeType(it) }
+        return itemBuilder.build()
+    }
+
+    private fun resolveExplicitMimeType(fileName: String): String? {
+        return when (fileName.substringAfterLast('.', "").lowercase()) {
+            "m4b", "m4a", "mp4" -> MimeTypes.AUDIO_MP4
+            "aac" -> MimeTypes.AUDIO_AAC
+            "mka" -> MimeTypes.AUDIO_MATROSKA
+            "webm" -> MimeTypes.AUDIO_WEBM
+            else -> null
+        }
     }
 
     private fun resolveMediaUri(localUri: String): Uri {

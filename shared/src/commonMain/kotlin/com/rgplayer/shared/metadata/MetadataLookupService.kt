@@ -371,7 +371,7 @@ class MetadataLookupService(
 
         private val ITUNES_SIZE_REGEX = Regex("\\d+x\\d+bb")
         private val BRACKET_NOISE_REGEX = Regex("[\\[(](?:official|lyrics?|audio|hd|hq|320\\s*kbps|128\\s*kbps|video|visualizer|remaster(?:ed)?).*?[\\])]", RegexOption.IGNORE_CASE)
-        private val FILE_EXT_REGEX = Regex("\\.(mp3|flac|m4a|aac|ogg|opus|wav|wma|alac|aiff)$", RegexOption.IGNORE_CASE)
+        private val FILE_EXT_REGEX = Regex("\\.(mp3|flac|m4a|m4b|mp4|aac|ogg|oga|opus|wav|wma|alac|aiff|mka|webm)$", RegexOption.IGNORE_CASE)
         private val NON_ALNUM_REGEX = Regex("[^\\p{L}\\p{N}\\s]")
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val YEAR_REGEX = Regex("\\b(19\\d{2}|20\\d{2})\\b")

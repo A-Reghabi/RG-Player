@@ -163,7 +163,13 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
                         } else {
                             runCatching {
                                 val contentHash = AudioFileHasher.hashFile(file)
-                                val tags = AudioTagEditor.readTags(file)
+                                val rawTags = AudioTagEditor.readTags(file)
+                                val resolvedDurationMs = if (rawTags.durationMs > 0L) {
+                                    rawTags.durationMs
+                                } else {
+                                    probeDurationWithFfprobe(file)
+                                }
+                                val tags = rawTags.copy(durationMs = resolvedDurationMs)
                                 val artworkPath = tags.artworkBytes
                                     ?.takeIf { it.isNotEmpty() }
                                     ?.let { bytes ->
@@ -295,7 +301,7 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
             val file = resolveFile(track.localUri)
             if (!file.exists() || !file.isFile) return@withContext null
             val ext = file.extension.lowercase()
-            if (ext in setOf("m4a", "mp4", "aac", "opus", "wma", "webm", "mka")) {
+            if (ext in setOf("m4a", "m4b", "mp4", "aac", "opus", "wma", "webm", "mka")) {
                 return@withContext analyzeWithFfmpeg(file, track.durationMs)
             }
             analyzeWithAudioSystem(file, track.durationMs) ?: analyzeWithFfmpeg(file, track.durationMs)
@@ -380,6 +386,38 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
             .replace('\\', '/')
             .trimStart('/')
             .ifBlank { file.name }
+    }
+
+    private fun probeDurationWithFfprobe(file: File): Long {
+        val ffprobeDuration = runCatching {
+            val process = ProcessBuilder(
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                file.absolutePath,
+            ).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().readText().trim()
+            val exit = process.waitFor()
+            if (exit == 0) {
+                output.lineSequence().firstOrNull()?.toDoubleOrNull()?.let { (it * 1000.0).toLong() } ?: 0L
+            } else {
+                0L
+            }
+        }.getOrDefault(0L)
+        if (ffprobeDuration > 0L) return ffprobeDuration
+
+        val isMac = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
+        if (!isMac) return 0L
+        return runCatching {
+            val process = ProcessBuilder("/usr/bin/afinfo", file.absolutePath)
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().readText()
+            process.waitFor()
+            val match = Regex("""estimated duration:\s*([0-9.]+)\s*sec""", RegexOption.IGNORE_CASE).find(output)
+            match?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { (it * 1000.0).toLong() } ?: 0L
+        }.getOrDefault(0L)
     }
 
     private fun resolveFile(pathOrUri: String): File {

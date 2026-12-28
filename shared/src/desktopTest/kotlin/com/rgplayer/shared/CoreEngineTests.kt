@@ -3,6 +3,7 @@ package com.rgplayer.shared
 import com.rgplayer.shared.db.DesktopSqlDatabase
 import com.rgplayer.shared.db.RgPlayerRepository
 import com.rgplayer.shared.library.ArtworkCache
+import com.rgplayer.shared.library.AudioTagEditor
 import com.rgplayer.shared.lyrics.LrcParser
 import com.rgplayer.shared.metadata.MetadataSanitizer
 import com.rgplayer.shared.model.LyricsRecord
@@ -1338,5 +1339,35 @@ class CoreEngineTests {
             service.close()
             db.close()
         }
+    }
+
+    // 21. M4B audiobook format support across scanner, sanitizer, and tag fallback
+    @Test
+    fun m4bAudiobookFormatSupportedAcrossScannerAndSanitizer() {
+        assertTrue(AudioTagEditor.isSupportedAudioFile("The Little Prince.m4b"))
+        assertTrue(AudioTagEditor.isSupportedAudioFile("Dune_Unabridged.M4B"))
+        assertTrue(AudioTagEditor.isSupportedAudioFile("Podcast.aac"))
+        assertTrue(AudioTagEditor.isSupportedAudioFile("Concert.mka"))
+        assertTrue(AudioTagEditor.isSupportedAudioFile("Clip.webm"))
+
+        val m4bTrack = Track(
+            id = "m4b-1",
+            contentHash = "hash-m4b-1",
+            relativePath = "Audiobooks/The Little Prince.m4b",
+            localUri = "/books/The Little Prince.m4b",
+            fileName = "The Little Prince.m4b",
+            fileSize = 1024L,
+            fileModifiedAt = 1_700_000_000_000L,
+            title = "The Little Prince (M4B 128kbps)",
+            artist = "Antoine de Saint-Exupery",
+            album = "Audiobooks",
+        )
+        val sanitized = MetadataSanitizer.sanitizeTrack(m4bTrack)
+        assertEquals("The Little Prince", sanitized.title)
+        assertTrue(sanitized.hasChanges)
+
+        val tempM4b = File(tempFolder.root, "sample_book.m4b").apply { writeBytes(byteArrayOf(0, 0, 0, 8, 102, 116, 121, 112)) }
+        val fallbackTags = AudioTagEditor.readTags(tempM4b)
+        assertEquals("sample_book", fallbackTags.title)
     }
 }

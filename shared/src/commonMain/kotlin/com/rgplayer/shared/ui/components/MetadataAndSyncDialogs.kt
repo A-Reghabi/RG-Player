@@ -956,7 +956,7 @@ fun MetadataFixerDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Write approved tags directly into audio file (ID3 / FLAC / M4A)",
+                                    text = "Write approved tags directly into audio file (ID3 / FLAC / M4A / M4B)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = RgPlayerColors.EssentialBase,
@@ -2674,7 +2674,7 @@ fun BatchMetadataFixerDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Write directly to source audio files (ID3 / FLAC / M4A)",
+                                    text = "Write directly to source audio files (ID3 / FLAC / M4A / M4B)",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = RgPlayerColors.EssentialBase,

@@ -45,7 +45,7 @@ object MetadataSanitizer {
 
     // Bracketed/parenthesized download bitrate/promo markers like [320], (128kbps), [MP3 320], (Iromusic), (Downloaded from ...)
     private val BRACKET_WATERMARK_REGEX = Regex(
-        """(?i)[\(\[\{]\s*(?:(?:mp3|flac|m4a|audio)?\s*(?:64|96|128|192|256|320)\s*(?:kbps|kb)?|downloaded\s+from[^)\]}]*|free\s+download|direct\s+download|promo\s+only|iromusic|music-?fa|nex1music|radiojavan|ganja2music|bia2music|upmusics|musicdel|taktaraneh|shirazsong|www\.[^)\]}]*)\s*[\)\]\}]""",
+        """(?i)[\(\[\{]\s*(?:(?:mp3|flac|m4a|m4b|audio)?\s*(?:64|96|128|192|256|320)\s*(?:kbps|kb)?|downloaded\s+from[^)\]}]*|free\s+download|direct\s+download|promo\s+only|iromusic|music-?fa|nex1music|radiojavan|ganja2music|bia2music|upmusics|musicdel|taktaraneh|shirazsong|www\.[^)\]}]*)\s*[\)\]\}]""",
     )
 
     // Standalone trailing promo words like "320kbps" or "128 kbps"

@@ -601,7 +601,11 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
             }
         }.toTypedArray()
 
-        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+        val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.IS_AUDIOBOOK} != 0 OR ${MediaStore.Audio.Media.IS_PODCAST} != 0)"
+        } else {
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR LOWER(${MediaStore.Audio.Media.DISPLAY_NAME}) LIKE '%.m4b')"
+        }
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
         val results = mutableListOf<ScanCandidate>()
 
@@ -1018,6 +1022,29 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
         val directFile = candidate.directFile
         if (directFile != null && directFile.exists() && directFile.canRead()) {
             val tagSnapshot = AudioTagEditor.readTags(directFile)
+            val missingUsefulTags = tagSnapshot.durationMs <= 0L ||
+                (tagSnapshot.artist.equals("Unknown Artist", ignoreCase = true) && tagSnapshot.artworkBytes == null)
+            if (missingUsefulTags) {
+                readTagsWithRetriever(
+                    directFile = directFile,
+                    uri = candidate.contentUri,
+                    fallbackTitle = fallbackTitle,
+                    msFallback = msFallback,
+                )?.let { retrieved ->
+                    return tagSnapshot.copy(
+                        title = if (tagSnapshot.title == fallbackTitle && retrieved.title.isNotBlank()) retrieved.title else tagSnapshot.title,
+                        artist = if (tagSnapshot.artist.equals("Unknown Artist", ignoreCase = true) && retrieved.artist.isNotBlank()) retrieved.artist else tagSnapshot.artist,
+                        album = tagSnapshot.album.ifBlank { retrieved.album },
+                        albumArtist = tagSnapshot.albumArtist.ifBlank { retrieved.albumArtist },
+                        year = tagSnapshot.year ?: retrieved.year,
+                        genre = tagSnapshot.genre.ifBlank { retrieved.genre },
+                        trackNumber = tagSnapshot.trackNumber ?: retrieved.trackNumber,
+                        durationMs = tagSnapshot.durationMs.takeIf { it > 0L } ?: retrieved.durationMs,
+                        artworkBytes = tagSnapshot.artworkBytes ?: retrieved.artworkBytes,
+                        artworkMimeType = tagSnapshot.artworkMimeType ?: retrieved.artworkMimeType,
+                    )
+                }
+            }
             val durationMs = if (tagSnapshot.durationMs > 0L) {
                 tagSnapshot.durationMs
             } else {
@@ -1030,58 +1057,12 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
 
         val uri = candidate.contentUri
         if (uri != null) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(appContext, uri)
-                val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
-                    ?.trim().orEmpty()
-                    .ifBlank { msFallback?.title.orEmpty() }
-                    .ifBlank { fallbackTitle }
-                val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                    ?.trim().orEmpty()
-                    .ifBlank { msFallback?.artist.orEmpty() }
-                    .ifBlank { "Unknown Artist" }
-                val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
-                    ?.trim().orEmpty()
-                    .ifBlank { msFallback?.album.orEmpty() }
-                val albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
-                    ?.trim().orEmpty()
-                    .ifBlank { msFallback?.albumArtist.orEmpty() }
-                val year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
-                    ?.trim()?.take(4)?.toIntOrNull()
-                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
-                        ?.trim()?.take(4)?.toIntOrNull()
-                    ?: msFallback?.year
-                val genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
-                    ?.trim().orEmpty()
-                    .ifBlank { msFallback?.genre.orEmpty() }
-                val trackNum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
-                    ?.trim()?.substringBefore('/')?.trim()?.toIntOrNull()
-                    ?: msFallback?.trackNumber
-                val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.trim()?.toLongOrNull()?.coerceAtLeast(0L)
-                    ?.takeIf { it > 0L }
-                    ?: msFallback?.durationMs
-                    ?: 0L
-                val artBytes = runCatching { retriever.embeddedPicture }.getOrNull()
-
-                return AudioTagSnapshot(
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    albumArtist = albumArtist,
-                    year = year,
-                    genre = genre,
-                    trackNumber = trackNum,
-                    durationMs = durationMs,
-                    artworkBytes = artBytes,
-                    artworkMimeType = artBytes?.let(::detectImageMimeType),
-                )
-            } catch (_: Throwable) {
-                // Fall back to MediaStore / filename metadata below
-            } finally {
-                runCatching { retriever.release() }
-            }
+            readTagsWithRetriever(
+                directFile = null,
+                uri = uri,
+                fallbackTitle = fallbackTitle,
+                msFallback = msFallback,
+            )?.let { return it }
         }
 
         return AudioTagSnapshot(
@@ -1096,6 +1077,70 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
             artworkBytes = null,
             artworkMimeType = null,
         )
+    }
+
+    private fun readTagsWithRetriever(
+        directFile: File?,
+        uri: Uri?,
+        fallbackTitle: String,
+        msFallback: MediaStoreFallbackMeta?,
+    ): AudioTagSnapshot? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            when {
+                directFile != null -> retriever.setDataSource(directFile.absolutePath)
+                uri != null -> retriever.setDataSource(appContext, uri)
+                else -> return null
+            }
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.trim().orEmpty()
+                .ifBlank { msFallback?.title.orEmpty() }
+                .ifBlank { fallbackTitle }
+            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?.trim().orEmpty()
+                .ifBlank { msFallback?.artist.orEmpty() }
+                .ifBlank { "Unknown Artist" }
+            val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                ?.trim().orEmpty()
+                .ifBlank { msFallback?.album.orEmpty() }
+            val albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                ?.trim().orEmpty()
+                .ifBlank { msFallback?.albumArtist.orEmpty() }
+            val year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                ?.trim()?.take(4)?.toIntOrNull()
+                ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
+                    ?.trim()?.take(4)?.toIntOrNull()
+                ?: msFallback?.year
+            val genre = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)
+                ?.trim().orEmpty()
+                .ifBlank { msFallback?.genre.orEmpty() }
+            val trackNum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                ?.trim()?.substringBefore('/')?.trim()?.toIntOrNull()
+                ?: msFallback?.trackNumber
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.trim()?.toLongOrNull()?.coerceAtLeast(0L)
+                ?.takeIf { it > 0L }
+                ?: msFallback?.durationMs
+                ?: 0L
+            val artBytes = runCatching { retriever.embeddedPicture }.getOrNull()
+
+            AudioTagSnapshot(
+                title = title,
+                artist = artist,
+                album = album,
+                albumArtist = albumArtist,
+                year = year,
+                genre = genre,
+                trackNumber = trackNum,
+                durationMs = durationMs,
+                artworkBytes = artBytes,
+                artworkMimeType = artBytes?.let(::detectImageMimeType),
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     private fun readDurationWithRetriever(uri: Uri): Long {

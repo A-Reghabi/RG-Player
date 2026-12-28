@@ -221,7 +221,7 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
         }
 
         val ext = file.extension.lowercase()
-        val preferFfmpeg = ext in setOf("m4a", "mp4", "aac", "opus", "wma", "webm", "mka")
+        val preferFfmpeg = ext in setOf("m4a", "m4b", "mp4", "aac", "opus", "wma", "webm", "mka")
         try {
             val completedNaturally = when {
                 preferFfmpeg -> playWithFfmpeg(file, track, startPositionMs, startPaused, generation)
@@ -318,6 +318,11 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
         val process = try {
             ProcessBuilder(cmd).redirectErrorStream(false).start()
         } catch (e: Throwable) {
+            // macOS fallback: decode MP4/M4B/M4A/AAC natively with built-in /usr/bin/afconvert when ffmpeg is absent
+            val isMac = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
+            if (isMac && file.extension.lowercase() in setOf("m4b", "m4a", "mp4", "aac")) {
+                return playWithMacAfconvert(file, track, startPositionMs, startPaused, generation)
+            }
             throw UnsupportedAudioFileException(
                 "Format ${file.extension.uppercase()} requires ffmpeg on PATH (${e.message ?: "ffmpeg not found"})",
             )
@@ -381,6 +386,32 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
             tickerJob?.cancel()
             runCatching { process.destroyForcibly() }
             closeQuietly(line)
+        }
+    }
+
+    private fun playWithMacAfconvert(
+        file: File,
+        track: Track,
+        startPositionMs: Long,
+        startPaused: Boolean,
+        generation: Long,
+    ): Boolean {
+        val tempWav = File.createTempFile("rgplayer_mac_decode_", ".wav")
+        try {
+            val convert = ProcessBuilder(
+                "/usr/bin/afconvert",
+                "-f", "WAVE",
+                "-d", "LEI16@44100",
+                file.absolutePath,
+                tempWav.absolutePath,
+            ).redirectErrorStream(true).start()
+            val exitCode = convert.waitFor()
+            if (exitCode != 0 || !tempWav.exists() || tempWav.length() <= 44L) {
+                throw UnsupportedAudioFileException("macOS afconvert failed for ${file.name} (exit $exitCode)")
+            }
+            return playWithAudioSystem(tempWav, track, startPositionMs, startPaused, generation)
+        } finally {
+            runCatching { tempWav.delete() }
         }
     }
 

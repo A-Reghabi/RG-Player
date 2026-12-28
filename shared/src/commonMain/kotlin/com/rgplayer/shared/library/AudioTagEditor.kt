@@ -2,6 +2,7 @@ package com.rgplayer.shared.library
 
 import com.rgplayer.shared.model.MetadataPatch
 import org.jaudiotagger.audio.AudioFileIO
+import org.jaudiotagger.audio.mp4.Mp4FileReader
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.images.StandardArtwork
 import java.io.File
@@ -93,7 +94,10 @@ object AudioFileHasher {
 }
 
 object AudioTagEditor {
-    val SUPPORTED_EXTENSIONS = setOf("mp3", "flac", "m4a", "mp4", "ogg", "oga", "opus", "wav", "wma", "aiff")
+    val SUPPORTED_EXTENSIONS = setOf(
+        "mp3", "flac", "m4a", "m4b", "mp4", "aac",
+        "ogg", "oga", "opus", "wav", "wma", "aiff", "mka", "webm",
+    )
 
     init {
         // Silence jaudiotagger's noisy java.util.logging output
@@ -105,10 +109,20 @@ object AudioTagEditor {
         return ext in SUPPORTED_EXTENSIONS
     }
 
+    private fun readAudioFile(file: File) = runCatching {
+        AudioFileIO.read(file)
+    }.getOrElse { primaryError ->
+        if (file.extension.lowercase() in setOf("m4b", "m4a", "mp4")) {
+            Mp4FileReader().read(file)
+        } else {
+            throw primaryError
+        }
+    }
+
     fun readTags(file: File): AudioTagSnapshot {
         val fallbackTitle = file.nameWithoutExtension
         return runCatching {
-            val audioFile = AudioFileIO.read(file)
+            val audioFile = readAudioFile(file)
             val tag = audioFile.tag
             val durationMs = (audioFile.audioHeader?.trackLength ?: 0) * 1000L
             val title = tag?.getFirst(FieldKey.TITLE)?.trim().orEmpty().ifBlank { fallbackTitle }
