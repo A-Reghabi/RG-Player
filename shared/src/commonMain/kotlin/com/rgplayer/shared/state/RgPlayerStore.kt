@@ -2,6 +2,7 @@ package com.rgplayer.shared.state
 
 import com.rgplayer.shared.db.RgPlayerRepository
 import com.rgplayer.shared.library.ArtworkCache
+import com.rgplayer.shared.library.FileTagWriteResult
 import com.rgplayer.shared.library.LibraryDeltaEvent
 import com.rgplayer.shared.library.PlatformLibraryBridge
 import com.rgplayer.shared.lyrics.LrcParser
@@ -1677,21 +1678,30 @@ class RgPlayerStore(
     fun getWatermarkedTrackCount(): Int =
         _uiState.value.allTracks.count { MetadataSanitizer.hasWebsiteArtifacts(it) }
 
-    fun cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles: Boolean = true) {
+    fun cleanWebsiteArtifactsAcrossLibrary(
+        writeToAudioFiles: Boolean = true,
+        renameAudioFiles: Boolean = true,
+    ) {
         scope.launch {
             val candidates = repository.getAllTracks()
             var cleanedCount = 0
             var filesWritten = 0
+            var filesRenamed = 0
             var fileWriteSkipped = 0
             for (track in candidates) {
-                val patch = MetadataSanitizer.buildCleanPatch(track, writeToAudioFile = writeToAudioFiles) ?: continue
-                var newHash: String? = null
+                val patch = MetadataSanitizer.buildCleanPatch(
+                    track = track,
+                    writeToAudioFile = writeToAudioFiles,
+                    renameAudioFile = writeToAudioFiles && renameAudioFiles,
+                ) ?: continue
+                var fileWriteRes: FileTagWriteResult? = null
                 if (patch.writeToAudioFile) {
                     if (track.isAvailableLocally) {
                         libraryBridge.writeTagsToLocalFile(track, patch)
-                            .onSuccess {
-                                newHash = it
+                            .onSuccess { res ->
+                                fileWriteRes = res
                                 filesWritten++
+                                if (res.renamed) filesRenamed++
                             }
                             .onFailure { fileWriteSkipped++ }
                     } else {
@@ -1702,7 +1712,12 @@ class RgPlayerStore(
                     trackId = track.id,
                     patch = patch,
                     newArtworkPath = null,
-                    newContentHash = newHash,
+                    newContentHash = fileWriteRes?.contentHash,
+                    newLocalUri = fileWriteRes?.newLocalUri,
+                    newFileName = fileWriteRes?.newFileName,
+                    newRelativePath = fileWriteRes?.newRelativePath,
+                    newFileSize = fileWriteRes?.newFileSize,
+                    newFileModifiedAt = fileWriteRes?.newFileModifiedAt,
                 )
                 if (updated != null) {
                     queueManager.updateTrackMetadataInPlace(updated)
@@ -1714,7 +1729,8 @@ class RgPlayerStore(
                 when {
                     cleanedCount == 0 -> "No website URLs found in your track tags"
                     !writeToAudioFiles -> "Cleaned website URLs in $cleanedCount library entries (audio files unchanged)"
-                    fileWriteSkipped > 0 -> "Cleaned $cleanedCount entries ($filesWritten audio files written, $fileWriteSkipped skipped)"
+                    fileWriteSkipped > 0 -> "Cleaned $cleanedCount entries ($filesWritten files written, $filesRenamed renamed, $fileWriteSkipped skipped)"
+                    filesRenamed > 0 -> "Cleaned $cleanedCount tracks, wrote $filesWritten audio files & renamed $filesRenamed"
                     else -> "Cleaned website URLs in $cleanedCount tracks & wrote $filesWritten audio files"
                 },
             )
@@ -1842,7 +1858,10 @@ class RgPlayerStore(
         }
     }
 
-    fun applyBatchMetadataChanges(writeToAudioFiles: Boolean = false) {
+    fun applyBatchMetadataChanges(
+        writeToAudioFiles: Boolean = true,
+        renameAudioFiles: Boolean = true,
+    ) {
         val currentBatch = _uiState.value.batchMetadataState
         if (currentBatch.isApplying || currentBatch.isScanning) return
         val actionable = currentBatch.items.filter { it.action != BatchMetadataAction.SKIP }
@@ -1856,7 +1875,9 @@ class RgPlayerStore(
             }
             var libraryUpdated = 0
             var filesWritten = 0
+            var filesRenamed = 0
             var fileWriteWarnings = 0
+            val shouldRename = writeToAudioFiles && renameAudioFiles
             for (item in actionable) {
                 val track = item.track
                 val patch = when (item.action) {
@@ -1876,10 +1897,15 @@ class RgPlayerStore(
                             artworkBytes = artPair?.first,
                             artworkMimeType = artPair?.second ?: "image/jpeg",
                             writeToAudioFile = writeToAudioFiles,
+                            renameAudioFile = shouldRename,
                         )
                     }
                     BatchMetadataAction.CLEAN_SITE_LINKS_ONLY -> {
-                        MetadataSanitizer.buildCleanPatch(track, writeToAudioFile = writeToAudioFiles) ?: continue
+                        MetadataSanitizer.buildCleanPatch(
+                            track = track,
+                            writeToAudioFile = writeToAudioFiles,
+                            renameAudioFile = shouldRename,
+                        ) ?: continue
                     }
                     BatchMetadataAction.SKIP -> continue
                 }
@@ -1887,13 +1913,14 @@ class RgPlayerStore(
                 val newArtPath = patch.artworkBytes?.takeIf { it.isNotEmpty() }?.let { bytes ->
                     ArtworkCache.saveArtworkBytes(libraryBridge.artworkCacheDir, bytes, patch.artworkMimeType)
                 }
-                var newHash: String? = null
+                var fileWriteRes: FileTagWriteResult? = null
                 if (patch.writeToAudioFile) {
                     if (track.isAvailableLocally) {
                         libraryBridge.writeTagsToLocalFile(track, patch)
-                            .onSuccess {
-                                newHash = it
+                            .onSuccess { res ->
+                                fileWriteRes = res
                                 filesWritten++
+                                if (res.renamed) filesRenamed++
                             }
                             .onFailure { fileWriteWarnings++ }
                     } else {
@@ -1904,7 +1931,12 @@ class RgPlayerStore(
                     trackId = track.id,
                     patch = patch,
                     newArtworkPath = newArtPath,
-                    newContentHash = newHash,
+                    newContentHash = fileWriteRes?.contentHash,
+                    newLocalUri = fileWriteRes?.newLocalUri,
+                    newFileName = fileWriteRes?.newFileName,
+                    newRelativePath = fileWriteRes?.newRelativePath,
+                    newFileSize = fileWriteRes?.newFileSize,
+                    newFileModifiedAt = fileWriteRes?.newFileModifiedAt,
                 )
                 if (updated != null) {
                     queueManager.updateTrackMetadataInPlace(updated)
@@ -1921,8 +1953,12 @@ class RgPlayerStore(
             showSnackbar(
                 when {
                     !writeToAudioFiles -> "Updated $libraryUpdated library entries (audio files unchanged)"
-                    fileWriteWarnings == 0 -> "Updated $libraryUpdated tracks & wrote $filesWritten audio files"
-                    else -> "Updated $libraryUpdated tracks ($filesWritten audio files written, $fileWriteWarnings skipped — check write access)"
+                    fileWriteWarnings == 0 && filesRenamed > 0 ->
+                        "Updated $libraryUpdated tracks, wrote $filesWritten audio files & renamed $filesRenamed"
+                    fileWriteWarnings == 0 ->
+                        "Updated $libraryUpdated tracks & wrote $filesWritten audio files"
+                    else ->
+                        "Updated $libraryUpdated tracks ($filesWritten written, $filesRenamed renamed, $fileWriteWarnings skipped — check write access)"
                 },
             )
         }
@@ -1935,12 +1971,12 @@ class RgPlayerStore(
                 ArtworkCache.saveArtworkBytes(libraryBridge.artworkCacheDir, bytes, patch.artworkMimeType)
             }
 
-            var newHash: String? = null
+            var fileWriteRes: FileTagWriteResult? = null
             var fileWriteWarning: String? = null
             if (patch.writeToAudioFile && track.isAvailableLocally) {
                 val writeResult = libraryBridge.writeTagsToLocalFile(track, patch)
-                writeResult.onSuccess { updatedHash ->
-                    newHash = updatedHash
+                writeResult.onSuccess { res ->
+                    fileWriteRes = res
                 }.onFailure { err ->
                     fileWriteWarning = err.message ?: "Could not write directly to audio file"
                 }
@@ -1950,7 +1986,12 @@ class RgPlayerStore(
                 trackId = track.id,
                 patch = patch,
                 newArtworkPath = newArtworkPath,
-                newContentHash = newHash,
+                newContentHash = fileWriteRes?.contentHash,
+                newLocalUri = fileWriteRes?.newLocalUri,
+                newFileName = fileWriteRes?.newFileName,
+                newRelativePath = fileWriteRes?.newRelativePath,
+                newFileSize = fileWriteRes?.newFileSize,
+                newFileModifiedAt = fileWriteRes?.newFileModifiedAt,
             )
             if (updated != null) {
                 queueManager.updateTrackMetadataInPlace(updated)
@@ -1965,7 +2006,12 @@ class RgPlayerStore(
             }
             showSnackbar(
                 if (fileWriteWarning == null) {
-                    if (patch.writeToAudioFile) "Saved metadata to database & audio file" else "Saved metadata to database"
+                    val renamedName = fileWriteRes?.takeIf { it.renamed }?.newFileName
+                    when {
+                        renamedName != null -> "Saved tags & renamed file to $renamedName"
+                        patch.writeToAudioFile -> "Saved metadata to database & audio file"
+                        else -> "Saved metadata to database"
+                    }
                 } else {
                     "Saved in database (file write skipped: $fileWriteWarning)"
                 },

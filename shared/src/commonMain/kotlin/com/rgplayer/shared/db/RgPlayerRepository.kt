@@ -342,12 +342,27 @@ class RgPlayerRepository(val db: SqlDatabase) {
         }
     }
 
-    fun updateTrackMetadata(trackId: String, patch: MetadataPatch, newArtworkPath: String?, newContentHash: String? = null): Track? {
+    fun updateTrackMetadata(
+        trackId: String,
+        patch: MetadataPatch,
+        newArtworkPath: String?,
+        newContentHash: String? = null,
+        newLocalUri: String? = null,
+        newFileName: String? = null,
+        newRelativePath: String? = null,
+        newFileSize: Long? = null,
+        newFileModifiedAt: Long? = null,
+    ): Track? {
         val current = getTrackById(trackId) ?: return null
         val hashChanged = newContentHash != null && newContentHash != current.contentHash
         val updated = current.copy(
             previousContentHash = if (hashChanged) current.contentHash else current.previousContentHash,
             contentHash = newContentHash ?: current.contentHash,
+            localUri = newLocalUri?.takeIf { it.isNotBlank() } ?: current.localUri,
+            fileName = newFileName?.takeIf { it.isNotBlank() } ?: current.fileName,
+            relativePath = newRelativePath?.takeIf { it.isNotBlank() } ?: current.relativePath,
+            fileSize = newFileSize?.takeIf { it > 0L } ?: current.fileSize,
+            fileModifiedAt = newFileModifiedAt?.takeIf { it > 0L } ?: current.fileModifiedAt,
             title = patch.title?.takeIf { it.isNotBlank() } ?: current.title,
             artist = patch.artist?.takeIf { it.isNotBlank() } ?: current.artist,
             album = patch.album ?: current.album,

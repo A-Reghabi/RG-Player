@@ -5,10 +5,12 @@ import com.rgplayer.shared.db.RgPlayerRepository
 import com.rgplayer.shared.library.ArtworkCache
 import com.rgplayer.shared.library.AudioFileHasher
 import com.rgplayer.shared.library.AudioTagEditor
+import com.rgplayer.shared.library.FileTagWriteResult
 import com.rgplayer.shared.library.LibraryDeltaEvent
 import com.rgplayer.shared.library.PlatformLibraryBridge
 import com.rgplayer.shared.library.QuickDeltaResult
 import com.rgplayer.shared.lyrics.LrcParser
+import com.rgplayer.shared.metadata.AudioFileNamer
 import com.rgplayer.shared.metadata.MetadataSanitizer
 import com.rgplayer.shared.model.ContextResumeBehavior
 import com.rgplayer.shared.model.ContextResumePoint
@@ -1554,8 +1556,8 @@ class CoreEngineTests {
             return discovered
         }
 
-        override suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<String> =
-            Result.success(track.contentHash)
+        override suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<FileTagWriteResult> =
+            Result.success(FileTagWriteResult(contentHash = track.contentHash))
 
         override suspend fun readSyncFolderFile(folderUri: String, fileName: String): Result<ByteArray?> =
             Result.success(syncArchiveBytes)
@@ -2017,8 +2019,8 @@ class CoreEngineTests {
                 handledAllRoots = true,
             )
 
-            override suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<String> =
-                Result.success(track.contentHash)
+            override suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<FileTagWriteResult> =
+                Result.success(FileTagWriteResult(contentHash = track.contentHash))
         }
 
         val store = RgPlayerStore(repo, FakeAudioPlayerEngine(), bridge)
@@ -2040,5 +2042,114 @@ class CoreEngineTests {
             store.close()
             db.close()
         }
+    }
+
+    // 33. Standard audio filename formatting (`Artist - Title.ext`) with feat., multi-artist, Unicode & collision safety
+    @Test
+    fun audioFileNamerFormatsStandardArtistTitleFeatAndMultiArtistNames() {
+        // Basic Artist - Title
+        assertEquals(
+            "ABBA - Money, Money, Money.mp3",
+            AudioFileNamer.buildStandardFileName(
+                title = "Money, Money, Money",
+                artist = "ABBA",
+                originalFileName = "01_abba_site.mp3",
+            ),
+        )
+
+        // Featured artist moved from Artist to normalized "(feat. ...)" on Title
+        assertEquals(
+            "Eminem - Love the Way You Lie (feat. Rihanna).mp3",
+            AudioFileNamer.buildStandardFileName(
+                title = "Love the Way You Lie",
+                artist = "Eminem ft. Rihanna",
+                originalFileName = "track01.mp3",
+            ),
+        )
+
+        // Duplicate feat. in both Artist and Title must NOT duplicate and normalizes [ft. X] -> (feat. X)
+        assertEquals(
+            "Daft Punk - Get Lucky (feat. Pharrell Williams).flac",
+            AudioFileNamer.buildStandardFileName(
+                title = "Get Lucky [ft. Pharrell Williams]",
+                artist = "Daft Punk feat. Pharrell Williams",
+                originalFileName = "lucky.FLAC",
+            ),
+        )
+
+        // Co-primary multi-artist delimiters (;, /, |) normalized to "&" and ", ... &"
+        assertEquals(
+            "Queen & David Bowie - Under Pressure.flac",
+            AudioFileNamer.buildStandardFileName(
+                title = "Under Pressure",
+                artist = "Queen; David Bowie",
+                originalFileName = "pressure.flac",
+            ),
+        )
+        assertEquals(
+            "Calvin Harris, Pharrell Williams & Katy Perry - Feels.mp3",
+            AudioFileNamer.buildStandardFileName(
+                title = "Feels",
+                artist = "Calvin Harris; Pharrell Williams; Katy Perry",
+                originalFileName = "feels.mp3",
+            ),
+        )
+
+        // Band names with internal comma or ampersand or slash stay intact/clean
+        assertEquals(
+            "Earth, Wind & Fire - September.mp3",
+            AudioFileNamer.buildStandardFileName(
+                title = "September",
+                artist = "Earth, Wind & Fire",
+                originalFileName = "sept.mp3",
+            ),
+        )
+        assertEquals(
+            "AC-DC - Back in Black.mp3",
+            AudioFileNamer.buildStandardFileName(
+                title = "Back in Black",
+                artist = "AC/DC",
+                originalFileName = "bib.mp3",
+            ),
+        )
+
+        // Forbidden OS chars & Persian/Unicode preserved cleanly
+        assertEquals(
+            "همایون شجریان - آهای خبردار.mp3",
+            AudioFileNamer.buildStandardFileName(
+                title = "آهای خبردار",
+                artist = "همایون شجریان",
+                originalFileName = "01.mp3",
+            ),
+        )
+        assertEquals(
+            "Hans Zimmer - Part 1 - Time.m4a",
+            AudioFileNamer.buildStandardFileName(
+                title = "Part 1: Time?",
+                artist = "Hans Zimmer",
+                originalFileName = "time.m4a",
+            ),
+        )
+
+        // Unknown artist falls back to Title.ext (never "Unknown Artist - Title")
+        assertEquals(
+            "Solo Piano.mp3",
+            AudioFileNamer.buildStandardFileName(
+                title = "Solo Piano",
+                artist = "Unknown Artist",
+                originalFileName = "rec01.mp3",
+            ),
+        )
+
+        // Safe local file rename handles collision without overwriting existing file
+        val dir = tempFolder.newFolder("rename-collision")
+        val existing = File(dir, "ABBA - Money, Money, Money.mp3").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val toRename = File(dir, "messy_download.mp3").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+        val renamed = AudioFileNamer.renameLocalFileSafely(toRename, "ABBA - Money, Money, Money.mp3")
+        assertNotNull(renamed)
+        assertEquals("ABBA - Money, Money, Money (2).mp3", renamed!!.name)
+        assertTrue("Original existing file must never be overwritten", existing.exists())
+        assertEquals(3L, existing.length())
+        assertFalse(toRename.exists())
     }
 }

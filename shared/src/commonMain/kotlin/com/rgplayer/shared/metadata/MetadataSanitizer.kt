@@ -159,7 +159,11 @@ object MetadataSanitizer {
         )
     }
 
-    fun buildCleanPatch(track: Track, writeToAudioFile: Boolean = true): MetadataPatch? {
+    fun buildCleanPatch(
+        track: Track,
+        writeToAudioFile: Boolean = true,
+        renameAudioFile: Boolean = false,
+    ): MetadataPatch? {
         val result = sanitizeTrack(track)
         if (!result.hasChanges) return null
         return MetadataPatch(
@@ -169,6 +173,7 @@ object MetadataSanitizer {
             albumArtist = result.albumArtist.takeIf { it != track.albumArtist },
             genre = result.genre.takeIf { it != track.genre },
             writeToAudioFile = writeToAudioFile,
+            renameAudioFile = renameAudioFile,
         )
     }
 

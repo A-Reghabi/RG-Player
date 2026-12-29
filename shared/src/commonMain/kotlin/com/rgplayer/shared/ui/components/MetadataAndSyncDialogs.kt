@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.rgplayer.shared.metadata.AudioFileNamer
 import com.rgplayer.shared.metadata.MetadataSanitizer
 import com.rgplayer.shared.model.AccentTheme
 import com.rgplayer.shared.model.BatchMetadataAction
@@ -205,7 +206,26 @@ fun MetadataFixerDialog(
     var approveArtwork by remember(track.id) { mutableStateOf(false) }
 
     var writeToAudioFile by remember(track.id) { mutableStateOf(true) }
+    var renameAudioFile by remember(track.id) { mutableStateOf(true) }
     var lowConfidenceOverrideConfirmed by remember(track.id) { mutableStateOf(false) }
+
+    val effectiveTitleForFileName = if (approveTitle && proposedTitle.isNotBlank()) proposedTitle.trim() else track.title
+    val effectiveArtistForFileName = if (approveArtist && proposedArtist.isNotBlank()) proposedArtist.trim() else track.artist
+    val effectiveAlbumArtistForFileName = if (approveAlbumArtist && proposedAlbumArtist.isNotBlank()) proposedAlbumArtist.trim() else track.albumArtist
+    val previewFileName = remember(
+        effectiveTitleForFileName,
+        effectiveArtistForFileName,
+        effectiveAlbumArtistForFileName,
+        track.fileName,
+    ) {
+        AudioFileNamer.buildStandardFileName(
+            title = effectiveTitleForFileName,
+            artist = effectiveArtistForFileName,
+            originalFileName = track.fileName,
+            albumArtist = effectiveAlbumArtistForFileName,
+        )
+    }
+    val willRenameFile = writeToAudioFile && renameAudioFile && previewFileName != track.fileName
 
     val selectedProposal = selectedProposalIndex?.let { proposals.getOrNull(it) }
     val selectedConfidencePct = selectedProposal?.let { (it.confidence.coerceIn(0f, 1f) * 100f).toInt() }
@@ -220,7 +240,8 @@ fun MetadataFixerDialog(
         approveYear ||
         approveGenre ||
         approveTrackNumber ||
-        (approveArtwork && proposedArtworkBytes != null)
+        (approveArtwork && proposedArtworkBytes != null) ||
+        willRenameFile
 
     val canApply = anyApproved && !isApplying && (!isSelectedLowConfidence || lowConfidenceOverrideConfirmed)
 
@@ -982,6 +1003,57 @@ fun MetadataFixerDialog(
                             )
                         }
                     }
+
+                    // Standard file rename switch (Artist - Title.ext) with live filename preview
+                    if (writeToAudioFile) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = RgPlayerColors.BackgroundBase,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { renameAudioFile = !renameAudioFile },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "Rename audio file (Artist - Title)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = RgPlayerColors.EssentialBase,
+                                    )
+                                    Text(
+                                        text = if (renameAudioFile) {
+                                            "File → $previewFileName"
+                                        } else {
+                                            "Keep current filename: ${track.fileName}"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (renameAudioFile) RgPlayerColors.BrightAccent else RgPlayerColors.EssentialSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Switch(
+                                    checked = renameAudioFile,
+                                    onCheckedChange = { renameAudioFile = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = RgPlayerColors.OnBrightAccent,
+                                        checkedTrackColor = RgPlayerColors.BrightAccent,
+                                        uncheckedThumbColor = RgPlayerColors.EssentialSecondary,
+                                        uncheckedTrackColor = RgPlayerColors.BackgroundElevatedHighlight,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = RgPlayerColors.Divider)
@@ -1014,6 +1086,7 @@ fun MetadataFixerDialog(
                                 artworkBytes = if (approveArtwork) proposedArtworkBytes else null,
                                 artworkMimeType = proposedArtworkMime,
                                 writeToAudioFile = writeToAudioFile,
+                                renameAudioFile = writeToAudioFile && renameAudioFile,
                             )
                             onApply(patch)
                         },
@@ -2431,7 +2504,7 @@ fun BatchMetadataFixerDialog(
     folderPrefixes: List<String>,
     onStartScan: (tracks: List<Track>, scopeLabel: String) -> Unit,
     onSetItemAction: (trackId: String, action: BatchMetadataAction) -> Unit,
-    onApplyAll: (writeToAudioFiles: Boolean) -> Unit,
+    onApplyAll: (writeToAudioFiles: Boolean, renameAudioFiles: Boolean) -> Unit,
     onInspectSingleTrack: (Track) -> Unit,
     onDismiss: () -> Unit,
     playlistTracksProvider: (String) -> List<Track> = { emptyList() },
@@ -2457,8 +2530,9 @@ fun BatchMetadataFixerDialog(
                 ?: playlists.firstOrNull()?.id,
         )
     }
-    // Safe default: update local library metadata first; user explicitly opts in to overwrite audio files on disk
-    var writeToAudioFiles by remember { mutableStateOf(false) }
+    // Default ON: update embedded tags and rename files to standard "Artist - Title.ext"
+    var writeToAudioFiles by remember { mutableStateOf(true) }
+    var renameAudioFiles by remember { mutableStateOf(true) }
 
     val watermarkedTracks = remember(allTracks) {
         allTracks.filter { MetadataSanitizer.hasWebsiteArtifacts(it) }
@@ -2848,6 +2922,7 @@ fun BatchMetadataFixerDialog(
                                 BatchMetadataItemCard(
                                     item = item,
                                     enabled = !isBusy,
+                                    showRenamedFilePreview = writeToAudioFiles && renameAudioFiles,
                                     onSetAction = { action -> onSetItemAction(item.track.id, action) },
                                     onInspectSingleTrack = { onInspectSingleTrack(item.track) },
                                 )
@@ -2907,6 +2982,50 @@ fun BatchMetadataFixerDialog(
                         }
                     }
 
+                    if (writeToAudioFiles) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = RgPlayerColors.BackgroundBase,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !batchState.isApplying) {
+                                    renameAudioFiles = !renameAudioFiles
+                                },
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Rename audio files to Artist - Title.ext",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = RgPlayerColors.EssentialBase,
+                                    )
+                                    Text(
+                                        text = "Uses standard naming (e.g. ABBA - Money, Money, Money.mp3, Artist - Title (feat. Guest).mp3) while keeping tags separate",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = RgPlayerColors.EssentialSecondary,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Switch(
+                                    checked = renameAudioFiles,
+                                    onCheckedChange = { renameAudioFiles = it },
+                                    enabled = !batchState.isApplying,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = RgPlayerColors.OnBrightAccent,
+                                        checkedTrackColor = RgPlayerColors.BrightAccent,
+                                        uncheckedThumbColor = RgPlayerColors.EssentialSecondary,
+                                        uncheckedTrackColor = RgPlayerColors.BackgroundElevatedHighlight,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
@@ -2920,7 +3039,7 @@ fun BatchMetadataFixerDialog(
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Button(
-                            onClick = { onApplyAll(writeToAudioFiles) },
+                            onClick = { onApplyAll(writeToAudioFiles, writeToAudioFiles && renameAudioFiles) },
                             enabled = approvedCount > 0 && !isBusy,
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -3026,6 +3145,7 @@ private fun BatchSummaryPill(
 private fun BatchMetadataItemCard(
     item: BatchMetadataItem,
     enabled: Boolean,
+    showRenamedFilePreview: Boolean = false,
     onSetAction: (BatchMetadataAction) -> Unit,
     onInspectSingleTrack: () -> Unit,
 ) {
@@ -3050,6 +3170,32 @@ private fun BatchMetadataItemCard(
 
         BatchMetadataAction.CLEAN_SITE_LINKS_ONLY -> RgPlayerColors.Warning.copy(alpha = 0.5f)
         BatchMetadataAction.SKIP -> RgPlayerColors.Divider
+    }
+
+    val targetFilePreview = remember(item, showRenamedFilePreview) {
+        if (!showRenamedFilePreview || item.action == BatchMetadataAction.SKIP) {
+            null
+        } else {
+            val (tArtist, tTitle, tAlbumArtist) = when (item.action) {
+                BatchMetadataAction.APPLY_MATCH -> {
+                    val p = item.bestProposal
+                    Triple(
+                        p?.artist?.takeIf { it.isNotBlank() } ?: item.cleanedArtist,
+                        p?.title?.takeIf { it.isNotBlank() } ?: item.cleanedTitle,
+                        p?.albumArtist?.takeIf { it.isNotBlank() } ?: item.track.albumArtist,
+                    )
+                }
+                BatchMetadataAction.CLEAN_SITE_LINKS_ONLY ->
+                    Triple(item.cleanedArtist, item.cleanedTitle, item.track.albumArtist)
+                BatchMetadataAction.SKIP -> Triple("", "", "")
+            }
+            AudioFileNamer.buildStandardFileName(
+                title = tTitle,
+                artist = tArtist,
+                originalFileName = item.track.fileName,
+                albumArtist = tAlbumArtist,
+            )
+        }
     }
 
     val previewText = when (item.action) {
@@ -3156,6 +3302,15 @@ private fun BatchMetadataItemCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!targetFilePreview.isNullOrBlank() && targetFilePreview != item.track.fileName) {
+                    Text(
+                        text = "File → $targetFilePreview",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = RgPlayerColors.BrightAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 if (item.statusNote.isNotBlank()) {
                     Text(
                         text = item.statusNote,

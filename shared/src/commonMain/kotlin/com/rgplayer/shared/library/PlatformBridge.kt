@@ -19,6 +19,16 @@ data class QuickDeltaResult(
     val handledAllRoots: Boolean = false,
 )
 
+data class FileTagWriteResult(
+    val contentHash: String,
+    val newLocalUri: String? = null,
+    val newFileName: String? = null,
+    val newRelativePath: String? = null,
+    val newFileSize: Long? = null,
+    val newFileModifiedAt: Long? = null,
+    val renamed: Boolean = false,
+)
+
 interface PlatformLibraryBridge {
     val appDataDir: File
     val artworkCacheDir: File
@@ -74,10 +84,10 @@ interface PlatformLibraryBridge {
     fun currentLibraryDeltaToken(): String? = null
 
     /**
-     * Writes user-approved tags and artwork directly into the audio file on disk / storage.
-     * Returns updated content hash on success.
+     * Writes user-approved tags and artwork directly into the audio file on disk / storage,
+     * and optionally renames the file to standard `Artist - Title.ext` when [MetadataPatch.renameAudioFile] is true.
      */
-    suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<String>
+    suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<FileTagWriteResult>
 
     /**
      * Decodes a bounded PCM slice locally on-device and extracts BPM, RMS energy, and spectral brightness.

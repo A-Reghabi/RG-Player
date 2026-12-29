@@ -883,8 +883,8 @@ fun AndroidMobileShell(
                 onSetItemAction = { trackId, action ->
                     store.setBatchItemAction(trackId, action)
                 },
-                onApplyAll = { writeToAudioFiles ->
-                    store.applyBatchMetadataChanges(writeToAudioFiles)
+                onApplyAll = { writeToAudioFiles, renameAudioFiles ->
+                    store.applyBatchMetadataChanges(writeToAudioFiles, renameAudioFiles)
                 },
                 onInspectSingleTrack = { track ->
                     store.closeBatchMetadataFixer()

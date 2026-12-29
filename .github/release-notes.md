@@ -1,24 +1,9 @@
 ## What's Changed
 
-- feat(scanner): add live OS watchers and zero-write delta scanning on Android and Desktop
-  - watch Desktop music folders via Java NIO `WatchService` and index only newly added or edited files
-  - observe Android `MediaStore` via `ContentObserver` and query `GENERATION_MODIFIED > lastGen` deltas on Android 11+
-  - pre-fetch `MediaStore` metadata during initial SAF folder scans to avoid per-file `MediaMetadataRetriever` IPC overhead
-  - skip SQLite writes completely for unchanged cached tracks during incremental rescans
-- feat(playback): add pitch-preserving variable speed (`0.5x–2.5x`) on Android and Desktop
-  - use Media3 `PlaybackParameters(speed, 1.0f)` on Android
-  - add pure-Kotlin WSOLA time-stretcher with EOF flush and smooth `1.0x` return on Desktop
-- feat(resume): add per-playlist and per-folder resume playback with 3 modes (`Ask`, `Always`, `Off`)
-  - persist resume points with LWW tombstones and atomic transactions so completed or cleared items never resurrect across sync
-  - guard resume checkpoints against user-queued and Smart Radio autoplay tracks
-- feat(profile): add editable User Profile (name, bio, avatar) with opt-in Sync toggles
-  - remove redundant Drive status dot on Android top-left avatar
-  - document synced profile and resume data in privacy policy and Sync Settings
-- feat(android): show album artwork in lock-screen and media notification without delaying playback start
-- perf(android): switch Settings screen to `LazyColumn` and precompute watermarked track counts
-- fix(sync): harden Sync Folder atomic writes, debounced auto-sync, and cross-device hash relinking
-  - align `AudioFileHasher.hashStream` with `hashFile` for files over 384 KB and short-read streams
-  - prevent unrelated files with matching relative paths from merging when content hashes differ
-  - make `DesktopSqlDatabase.transaction` re-entrant with SQLite `SAVEPOINT`
-  - add index on `tracks(previous_content_hash)` and deduplicate tracks on rescan
-- fix(desktop): fix jFLAC 100% software-volume silence, cache macOS `afconvert` WAV, and document Windows FFmpeg requirement (`winget install Gyan.FFmpeg`) for `.m4b`/`.m4a`
+- feat(tags): rename audio files to standard `Artist - Title.ext` when writing metadata
+  - format featured artists as `Primary Artist - Title (feat. Guest).ext` without duplicates
+  - normalize multi-artist collaborations (`A & B`, `A, B & C`) while preserving band names (`Earth, Wind & Fire`, `AC-DC`)
+  - sanitize OS-forbidden characters, cap UTF-8 byte length for Persian/Unicode names, and disambiguate collisions (`(2)`) safely
+  - support safe renaming on Desktop (including Windows case-only renames) and Android (SAF `DocumentsContract.renameDocument`, direct files, and MediaStore `DISPLAY_NAME`)
+  - keep embedded tags separate and update database URI, filename, and queue metadata in place so playlists and lyrics stay intact
+  - add live filename preview and rename toggle in single-track and batch metadata fixers

@@ -188,6 +188,7 @@ data class MetadataPatch(
     val artworkBytes: ByteArray? = null,
     val artworkMimeType: String = "image/jpeg",
     val writeToAudioFile: Boolean = true,
+    val renameAudioFile: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -201,7 +202,8 @@ data class MetadataPatch(
             trackNumber == other.trackNumber &&
             artworkBytes.contentEquals(other.artworkBytes) &&
             artworkMimeType == other.artworkMimeType &&
-            writeToAudioFile == other.writeToAudioFile
+            writeToAudioFile == other.writeToAudioFile &&
+            renameAudioFile == other.renameAudioFile
     }
 
     override fun hashCode(): Int {

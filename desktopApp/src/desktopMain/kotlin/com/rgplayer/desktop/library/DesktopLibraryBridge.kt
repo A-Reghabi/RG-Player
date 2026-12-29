@@ -3,8 +3,10 @@ package com.rgplayer.desktop.library
 import com.rgplayer.shared.library.ArtworkCache
 import com.rgplayer.shared.library.AudioFileHasher
 import com.rgplayer.shared.library.AudioTagEditor
+import com.rgplayer.shared.library.FileTagWriteResult
 import com.rgplayer.shared.library.LibraryDeltaEvent
 import com.rgplayer.shared.library.PlatformLibraryBridge
+import com.rgplayer.shared.metadata.AudioFileNamer
 import com.rgplayer.shared.model.MetadataPatch
 import com.rgplayer.shared.model.ScanProgress
 import com.rgplayer.shared.model.Track
@@ -455,10 +457,42 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
     override suspend fun writeTagsToLocalFile(
         track: Track,
         patch: MetadataPatch,
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<FileTagWriteResult> = withContext(Dispatchers.IO) {
         val file = resolveFile(track.localUri)
         AudioTagEditor.writeTags(file, patch).map {
-            AudioFileHasher.hashFile(file)
+            var activeFile = file
+            var didRename = false
+            if (patch.renameAudioFile) {
+                val effectiveTitle = patch.title?.takeIf { it.isNotBlank() } ?: track.title
+                val effectiveArtist = patch.artist?.takeIf { it.isNotBlank() } ?: track.artist
+                val effectiveAlbumArtist = patch.albumArtist?.takeIf { it.isNotBlank() } ?: track.albumArtist
+                val targetName = AudioFileNamer.buildStandardFileName(
+                    title = effectiveTitle,
+                    artist = effectiveArtist,
+                    originalFileName = file.name,
+                    albumArtist = effectiveAlbumArtist,
+                )
+                val renamed = AudioFileNamer.renameLocalFileSafely(file, targetName)
+                if (renamed != null && renamed.exists()) {
+                    didRename = renamed.name != file.name
+                    activeFile = renamed
+                }
+            }
+            val newHash = AudioFileHasher.hashFile(activeFile)
+            val newRelPath = if (didRename) {
+                AudioFileNamer.replaceRelativePathFileName(track.relativePath, activeFile.name)
+            } else {
+                null
+            }
+            FileTagWriteResult(
+                contentHash = newHash,
+                newLocalUri = if (didRename) activeFile.absolutePath else null,
+                newFileName = if (didRename) activeFile.name else null,
+                newRelativePath = newRelPath,
+                newFileSize = activeFile.length().takeIf { it > 0L },
+                newFileModifiedAt = activeFile.lastModified().takeIf { it > 0L },
+                renamed = didRename,
+            )
         }
     }
 

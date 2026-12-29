@@ -1,6 +1,7 @@
 package com.rgplayer.android.library
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.database.ContentObserver
 import android.graphics.Bitmap
@@ -20,9 +21,11 @@ import com.rgplayer.shared.library.ArtworkCache
 import com.rgplayer.shared.library.AudioFileHasher
 import com.rgplayer.shared.library.AudioTagEditor
 import com.rgplayer.shared.library.AudioTagSnapshot
+import com.rgplayer.shared.library.FileTagWriteResult
 import com.rgplayer.shared.library.LibraryDeltaEvent
 import com.rgplayer.shared.library.PlatformLibraryBridge
 import com.rgplayer.shared.library.QuickDeltaResult
+import com.rgplayer.shared.metadata.AudioFileNamer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import com.rgplayer.shared.model.MetadataPatch
@@ -361,7 +364,7 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
         )
     }
 
-    override suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<String> =
+    override suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<FileTagWriteResult> =
         withContext(Dispatchers.IO) {
             if (!track.localUri.startsWith("content://", ignoreCase = true)) {
                 return@withContext writeTagsToDirectFile(track, patch)
@@ -430,7 +433,44 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
 
                 // Write & verification succeeded — remove recovery backup
                 runCatching { backupFile.delete() }
-                Result.success(expectedHash)
+
+                // 5. Optional standard filename rename (`Artist - Title.ext`) via SAF or MediaStore
+                var newUriString: String? = null
+                var newFileName: String? = null
+                var newRelPath: String? = null
+                var didRename = false
+                if (patch.renameAudioFile) {
+                    val effectiveTitle = patch.title?.takeIf { it.isNotBlank() } ?: track.title
+                    val effectiveArtist = patch.artist?.takeIf { it.isNotBlank() } ?: track.artist
+                    val effectiveAlbumArtist = patch.albumArtist?.takeIf { it.isNotBlank() } ?: track.albumArtist
+                    val targetName = AudioFileNamer.buildStandardFileName(
+                        title = effectiveTitle,
+                        artist = effectiveArtist,
+                        originalFileName = track.fileName,
+                        albumArtist = effectiveAlbumArtist,
+                    )
+                    if (targetName != track.fileName) {
+                        val renamedPair = renameContentUriSafely(uri, targetName)
+                        if (renamedPair != null) {
+                            newUriString = renamedPair.first.toString()
+                            newFileName = renamedPair.second
+                            newRelPath = AudioFileNamer.replaceRelativePathFileName(track.relativePath, renamedPair.second)
+                            didRename = true
+                        }
+                    }
+                }
+
+                Result.success(
+                    FileTagWriteResult(
+                        contentHash = expectedHash,
+                        newLocalUri = newUriString,
+                        newFileName = newFileName,
+                        newRelativePath = newRelPath,
+                        newFileSize = expectedSize,
+                        newFileModifiedAt = System.currentTimeMillis(),
+                        renamed = didRename,
+                    ),
+                )
             } catch (se: SecurityException) {
                 if (!overwriteStarted) runCatching { backupFile.delete() }
                 Result.failure(
@@ -477,7 +517,55 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
             }
         }
 
-    private fun writeTagsToDirectFile(track: Track, patch: MetadataPatch): Result<String> {
+    private fun renameContentUriSafely(uri: Uri, targetName: String): Pair<Uri, String>? {
+        val uriText = uri.toString()
+        if (uriText.startsWith("content://media/", ignoreCase = true)) {
+            return runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, targetName)
+                }
+                val updated = appContext.contentResolver.update(uri, values, null, null)
+                if (updated > 0) {
+                    // Read back actual display name in case MediaStore appended a disambiguation suffix
+                    val actualName = appContext.contentResolver.query(
+                        uri,
+                        arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null,
+                    )?.use { c ->
+                        if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+                    } ?: targetName
+                    uri to actualName
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
+
+        // SAF document URI (DocumentsContract.renameDocument)
+        for (attempt in 1..20) {
+            val candidateName = if (attempt == 1) targetName else AudioFileNamer.withCollisionSuffix(targetName, attempt)
+            val renamedUri = runCatching {
+                DocumentsContract.renameDocument(appContext.contentResolver, uri, candidateName)
+            }.getOrNull()
+            if (renamedUri != null) {
+                val actualName = appContext.contentResolver.query(
+                    renamedUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { c ->
+                    if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+                } ?: candidateName
+                return renamedUri to actualName
+            }
+        }
+        return null
+    }
+
+    private fun writeTagsToDirectFile(track: Track, patch: MetadataPatch): Result<FileTagWriteResult> {
         return try {
             val file = if (track.localUri.startsWith("file://", ignoreCase = true)) {
                 File(Uri.parse(track.localUri).path ?: track.localUri)
@@ -496,7 +584,39 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
                 )
             }
             AudioTagEditor.writeTags(file, patch).getOrThrow()
-            Result.success(AudioFileHasher.hashFile(file))
+            var activeFile = file
+            var didRename = false
+            if (patch.renameAudioFile) {
+                val effectiveTitle = patch.title?.takeIf { it.isNotBlank() } ?: track.title
+                val effectiveArtist = patch.artist?.takeIf { it.isNotBlank() } ?: track.artist
+                val effectiveAlbumArtist = patch.albumArtist?.takeIf { it.isNotBlank() } ?: track.albumArtist
+                val targetName = AudioFileNamer.buildStandardFileName(
+                    title = effectiveTitle,
+                    artist = effectiveArtist,
+                    originalFileName = file.name,
+                    albumArtist = effectiveAlbumArtist,
+                )
+                val renamed = AudioFileNamer.renameLocalFileSafely(file, targetName)
+                if (renamed != null && renamed.exists()) {
+                    didRename = renamed.name != file.name
+                    activeFile = renamed
+                }
+            }
+            Result.success(
+                FileTagWriteResult(
+                    contentHash = AudioFileHasher.hashFile(activeFile),
+                    newLocalUri = if (didRename) activeFile.absolutePath else null,
+                    newFileName = if (didRename) activeFile.name else null,
+                    newRelativePath = if (didRename) {
+                        AudioFileNamer.replaceRelativePathFileName(track.relativePath, activeFile.name)
+                    } else {
+                        null
+                    },
+                    newFileSize = activeFile.length().takeIf { it > 0L },
+                    newFileModifiedAt = activeFile.lastModified().takeIf { it > 0L },
+                    renamed = didRename,
+                ),
+            )
         } catch (se: SecurityException) {
             Result.failure(
                 SecurityException(
