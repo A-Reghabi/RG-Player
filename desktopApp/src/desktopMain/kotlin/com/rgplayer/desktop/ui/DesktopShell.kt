@@ -157,8 +157,13 @@ import com.rgplayer.shared.state.RgPlayerStore
 import com.rgplayer.shared.state.RgPlayerUiState
 import com.rgplayer.shared.ui.components.AddToPlaylistDialog
 import com.rgplayer.shared.ui.components.BatchMetadataFixerDialog
+import com.rgplayer.shared.ui.components.ContextResumePromptDialog
 import com.rgplayer.shared.ui.components.CreatePlaylistDialog
 import com.rgplayer.shared.ui.components.MetadataFixerDialog
+import com.rgplayer.shared.ui.components.PlaybackSpeedDialog
+import com.rgplayer.shared.ui.components.UserProfileAvatar
+import com.rgplayer.shared.ui.components.UserProfileEditorDialog
+import com.rgplayer.shared.ui.components.formatPlaybackSpeed
 import com.rgplayer.shared.ui.components.PlaylistCollageArtwork
 import com.rgplayer.shared.ui.components.QueuePanelContent
 import com.rgplayer.shared.ui.components.SortOrderDialog
@@ -242,6 +247,8 @@ fun DesktopShell(
     var containingPlaylistIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var sortDialogTarget by remember { mutableStateOf<SortDialogTarget?>(null) }
     var showSyncDialog by remember { mutableStateOf(false) }
+    var showProfileDialog by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
     var googleClientId by remember { mutableStateOf<String?>(null) }
 
     var textFieldFocusedCount by remember { mutableStateOf(0) }
@@ -255,6 +262,9 @@ fun DesktopShell(
         addToPlaylistTrack != null ||
         sortDialogTarget != null ||
         showSyncDialog ||
+        showProfileDialog ||
+        showSpeedDialog ||
+        uiState.pendingResumePrompt != null ||
         uiState.metadataTargetTrack != null ||
         uiState.batchMetadataState.isOpen
 
@@ -390,6 +400,7 @@ fun DesktopShell(
         lastNonSearchDestination = DesktopDestination.PLAYLIST
         destination = DesktopDestination.PLAYLIST
         pushNavEntry(DesktopNavEntry(DesktopDestination.PLAYLIST, playlistId = playlistId))
+        store.onEnterPlaylistContext(playlistId)
     }
 
     val openLocalFiles: () -> Unit = {
@@ -406,6 +417,9 @@ fun DesktopShell(
         lastNonSearchDestination = DesktopDestination.FOLDERS
         destination = DesktopDestination.FOLDERS
         pushNavEntry(DesktopNavEntry(DesktopDestination.FOLDERS, folderPath = folderPath))
+        if (!folderPath.isNullOrBlank()) {
+            store.onEnterFolderContext(folderPath)
+        }
     }
 
     val openHome: () -> Unit = {
@@ -813,6 +827,7 @@ fun DesktopShell(
             onCycleRepeat = store::cycleRepeatMode,
             onSeekTo = store::seekTo,
             onVolumeChange = store::setVolume,
+            onOpenSpeedDialog = { showSpeedDialog = true },
             onAddToPlaylist = { currentTrack?.let { addToPlaylistTrack = it } },
             onToggleRightPanel = { mode ->
                 rightPanelMode = if (rightPanelMode == mode) RightPanelMode.CLOSED else mode
@@ -1054,7 +1069,7 @@ fun DesktopShell(
             onDismiss = { showSyncDialog = false },
             accentTheme = uiState.accentTheme,
             onSelectAccentTheme = store::setAccentTheme,
-            watermarkedTrackCount = store.getWatermarkedTrackCount(),
+            watermarkedTrackCount = uiState.watermarkedTrackCount,
             onCleanWebsiteWatermarks = { store.cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles = true) },
             updateCheckState = uiState.updateCheckState,
             onCheckUpdates = {
@@ -1086,6 +1101,53 @@ fun DesktopShell(
             },
             onSyncFolderNow = { store.syncWithFolder() },
             onDisconnectSyncFolder = { store.clearSyncFolder() },
+            userProfile = uiState.userProfile,
+            onEditProfile = {
+                showSyncDialog = false
+                showProfileDialog = true
+            },
+            playbackSpeed = uiState.playbackSpeed,
+            onSelectPlaybackSpeed = store::setPlaybackSpeed,
+            resumeBehavior = uiState.resumeBehavior,
+            onSelectResumeBehavior = store::setContextResumeBehavior,
+            syncProfileEnabled = uiState.syncProfileEnabled,
+            onToggleSyncProfile = store::setSyncProfileEnabled,
+            syncResumePointsEnabled = uiState.syncResumePointsEnabled,
+            onToggleSyncResumePoints = store::setSyncResumePointsEnabled,
+        )
+    }
+
+    if (showProfileDialog) {
+        UserProfileEditorDialog(
+            profile = uiState.userProfile,
+            connectedEmail = uiState.syncStatus.accountEmail,
+            onPickAvatarImage = { DesktopFileDialogs.pickImageFile() },
+            onSave = { name, bio, avatarBytes, clearAvatar ->
+                store.updateUserProfile(
+                    displayName = name,
+                    bio = bio,
+                    avatarBytes = avatarBytes,
+                    clearAvatar = clearAvatar,
+                )
+            },
+            onDismiss = { showProfileDialog = false },
+        )
+    }
+
+    if (showSpeedDialog) {
+        PlaybackSpeedDialog(
+            currentSpeed = uiState.playbackSpeed,
+            onSelectSpeed = store::setPlaybackSpeed,
+            onDismiss = { showSpeedDialog = false },
+        )
+    }
+
+    uiState.pendingResumePrompt?.let { prompt ->
+        ContextResumePromptDialog(
+            prompt = prompt,
+            onContinue = { store.confirmPendingResume() },
+            onStartFresh = { store.dismissPendingResume(clearSaved = true) },
+            onDismiss = { store.dismissPendingResume(clearSaved = false) },
         )
     }
 }
@@ -4503,6 +4565,7 @@ private fun DesktopBottomPlayerBar(
     onCycleRepeat: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onVolumeChange: (Float) -> Unit,
+    onOpenSpeedDialog: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onToggleRightPanel: (RightPanelMode) -> Unit,
 ) {
@@ -4761,7 +4824,7 @@ private fun DesktopBottomPlayerBar(
             }
         }
 
-        // Right (30%): Authentic Desktop right controls (Now Playing View, Lyrics Mic, Queue, Volume + 93dp bar)
+        // Right (30%): Authentic Desktop right controls (Speed pill, Now Playing View, Lyrics Mic, Queue, Volume + 93dp bar)
         Row(
             modifier = Modifier
                 .weight(0.30f)
@@ -4769,6 +4832,25 @@ private fun DesktopBottomPlayerBar(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val isCustomSpeed = kotlin.math.abs(uiState.playbackSpeed - 1.0f) >= 0.02f
+            Surface(
+                shape = CircleShape,
+                color = if (isCustomSpeed) RgPlayerColors.BrightAccent.copy(alpha = 0.2f) else RgPlayerColors.BackgroundElevated,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenSpeedDialog),
+            ) {
+                Text(
+                    text = formatPlaybackSpeed(uiState.playbackSpeed),
+                    color = if (isCustomSpeed) RgPlayerColors.BrightAccent else RgPlayerColors.EssentialSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+
+            Spacer(Modifier.width(6.dp))
+
             PlayerBarIconButton(
                 icon = PlayerIcons.NowPlayingView,
                 contentDescription = "Now Playing view",

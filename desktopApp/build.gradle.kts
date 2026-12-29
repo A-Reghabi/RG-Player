@@ -26,6 +26,12 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.swing)
             }
         }
+        val desktopTest by getting {
+            dependencies {
+                implementation(libs.kotlin.test)
+                implementation(libs.junit)
+            }
+        }
     }
 }
 
@@ -61,7 +67,7 @@ compose.desktop {
             packageVersion = (System.getenv("RGPLAYER_VERSION_NAME")
                 ?.removePrefix("v")
                 ?.takeIf { Regex("""^\d+\.\d+\.\d+$""").matches(it) }
-                ?: "1.3.0")
+                ?: "1.4.0")
             description = "RG Player — Local-first modern dark-studio Music Player"
             vendor = "RG Player"
             includeAllModules = true

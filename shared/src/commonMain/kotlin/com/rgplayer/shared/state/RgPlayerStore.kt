@@ -2,6 +2,7 @@ package com.rgplayer.shared.state
 
 import com.rgplayer.shared.db.RgPlayerRepository
 import com.rgplayer.shared.library.ArtworkCache
+import com.rgplayer.shared.library.LibraryDeltaEvent
 import com.rgplayer.shared.library.PlatformLibraryBridge
 import com.rgplayer.shared.lyrics.LrcParser
 import com.rgplayer.shared.lyrics.LrclibService
@@ -21,8 +22,10 @@ import com.rgplayer.shared.update.UpdateCheckerService
 import com.rgplayer.shared.update.UpdatePlatform
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +33,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 data class RgPlayerUiState(
@@ -68,6 +72,13 @@ data class RgPlayerUiState(
     val syncFolderName: String? = null,
     val syncFolderLastSyncedAt: Long? = null,
     val isFolderSyncing: Boolean = false,
+    val playbackSpeed: Float = 1.0f,
+    val resumeBehavior: ContextResumeBehavior = ContextResumeBehavior.ASK,
+    val pendingResumePrompt: PendingResumePrompt? = null,
+    val userProfile: UserProfile = UserProfile(),
+    val watermarkedTrackCount: Int = 0,
+    val syncProfileEnabled: Boolean = true,
+    val syncResumePointsEnabled: Boolean = true,
 )
 
 class RgPlayerStore(
@@ -82,6 +93,19 @@ class RgPlayerStore(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lyricsRequestGeneration = AtomicLong(0L)
+    private val lastResumeCheckpointAtMs = AtomicLong(0L)
+    private val lastResumeTimestampMs = AtomicLong(0L)
+    @Volatile
+    private var contextEndedNaturally: Boolean = false
+    private var pendingAutoSyncJob: Job? = null
+    private val autoSyncPendingWhileRunning = AtomicBoolean(false)
+    private val watcherLock = Any()
+    private var watchedRootsSnapshot: List<String> = emptyList()
+    private var stopLibraryWatcher: (() -> Unit)? = null
+    private val pendingWatcherPaths = LinkedHashSet<String>()
+    private var pendingWatcherNeedsFullDiff: Boolean = false
+    private var pendingWatcherJob: Job? = null
+    private val lastAutoDeltaCheckMs = AtomicLong(0L)
     val queueManager = QueueManager()
 
     private val _uiState = MutableStateFlow(RgPlayerUiState())
@@ -97,30 +121,45 @@ class RgPlayerStore(
     init {
         playerEngine.onTrackCompleted = {
             val finishedTrack = queueManager.state.value.currentTrack
+            val activeCtx = queueManager.state.value.context
             if (finishedTrack != null) {
                 scope.launch { repository.recordTrackPlay(finishedTrack.id, skippedEarly = false) }
             }
             val next = queueManager.nextTrack(autoAdvance = true)
             if (next != null) {
                 startPlayingTrack(next)
-            } else if (_uiState.value.smartAutoplayEnabled && finishedTrack != null) {
-                scope.launch {
-                    val available = repository.getAllTracks().filter { it.isAvailableLocally }
-                    val memberships = repository.getPlaylistMembershipsByTrack()
-                    val picked = LocalRecommendationEngine.pickNextAutoplayTrack(
-                        seedTrack = finishedTrack,
-                        candidates = available,
-                        recentHistory = queueManager.state.value.history,
-                        playlistMemberships = memberships,
-                        diversityTopK = 3,
-                    )
-                    if (picked != null) {
-                        queueManager.playNext(picked.track)
-                        val autoplayTrack = queueManager.nextTrack(autoAdvance = false)
-                        if (autoplayTrack != null) {
-                            startPlayingTrack(autoplayTrack)
-                            val reason = picked.reasons.firstOrNull()?.let { " · $it" }.orEmpty()
-                            showSnackbar("Local Radio: ${picked.track.title}$reason")
+            } else {
+                contextEndedNaturally = true
+                if (activeCtx != null && (activeCtx.type == PlaybackContextType.PLAYLIST || activeCtx.type == PlaybackContextType.FOLDER)) {
+                    scope.launch {
+                        repository.clearContextResumePoint(
+                            contextKey = buildContextResumeKey(activeCtx.type, activeCtx.id),
+                            contextType = activeCtx.type,
+                            contextId = activeCtx.id,
+                            clearedAt = nextMonotonicResumeTimestamp(),
+                        )
+                        scheduleFolderAutoSync()
+                    }
+                }
+                if (_uiState.value.smartAutoplayEnabled && finishedTrack != null) {
+                    scope.launch {
+                        val available = repository.getAllTracks().filter { it.isAvailableLocally }
+                        val memberships = repository.getPlaylistMembershipsByTrack()
+                        val picked = LocalRecommendationEngine.pickNextAutoplayTrack(
+                            seedTrack = finishedTrack,
+                            candidates = available,
+                            recentHistory = queueManager.state.value.history,
+                            playlistMemberships = memberships,
+                            diversityTopK = 3,
+                        )
+                        if (picked != null) {
+                            queueManager.playNext(picked.track)
+                            val autoplayTrack = queueManager.nextTrack(autoAdvance = false)
+                            if (autoplayTrack != null) {
+                                startPlayingTrack(autoplayTrack)
+                                val reason = picked.reasons.firstOrNull()?.let { " · $it" }.orEmpty()
+                                showSnackbar("Local Radio: ${picked.track.title}$reason")
+                            }
                         }
                     }
                 }
@@ -151,9 +190,17 @@ class RgPlayerStore(
                     prev.currentTrack?.id != p.currentTrack?.id ||
                     prev.durationMs != p.durationMs ||
                     prev.volume != p.volume ||
+                    prev.playbackSpeed != p.playbackSpeed ||
                     prev.errorMessage != p.errorMessage
                 if (coarseChanged) {
                     _uiState.update { it.copy(playbackState = p) }
+                    if (prev.isPlaying && !p.isPlaying && p.currentTrack != null && !contextEndedNaturally) {
+                        checkpointContextResume(p.currentTrack, p.positionMs, force = true)
+                        scheduleFolderAutoSync(delayMs = 3_000L)
+                    }
+                }
+                if (p.isPlaying && p.currentTrack != null && p.positionMs >= 2_000L && !contextEndedNaturally) {
+                    checkpointContextResume(p.currentTrack, p.positionMs, force = false)
                 }
             }
         }
@@ -214,21 +261,49 @@ class RgPlayerStore(
             val syncFolderUri = repository.getSyncValue(KEY_SYNC_FOLDER_URI)?.takeIf { it.isNotBlank() }
             val syncFolderName = repository.getSyncValue(KEY_SYNC_FOLDER_NAME)?.takeIf { it.isNotBlank() }
             val syncFolderLastSyncedAt = repository.getSyncValue(KEY_SYNC_FOLDER_LAST_SYNCED)?.toLongOrNull()
+            val savedSpeed = repository.getSyncValue(KEY_PLAYBACK_SPEED)?.toFloatOrNull()?.coerceIn(0.5f, 2.5f) ?: 1.0f
+            val savedResumeBehavior = repository.getSyncValue(KEY_RESUME_BEHAVIOR)?.let { name ->
+                runCatching { ContextResumeBehavior.valueOf(name) }.getOrNull()
+            } ?: ContextResumeBehavior.ASK
+            var loadedProfile = repository.getUserProfile()
+            if (!loadedProfile.avatarBase64.isNullOrBlank() &&
+                (loadedProfile.avatarPath.isNullOrBlank() || !File(loadedProfile.avatarPath!!).exists())
+            ) {
+                val restoredPath = runCatching {
+                    val bytes = Base64.getDecoder().decode(loadedProfile.avatarBase64)
+                    ArtworkCache.saveArtworkBytes(libraryBridge.artworkCacheDir, bytes, "image/jpeg")
+                }.getOrNull()
+                if (restoredPath != null) {
+                    loadedProfile = loadedProfile.copy(avatarPath = restoredPath)
+                    repository.saveUserProfile(loadedProfile)
+                }
+            }
+            val watermarkedCount = tracks.count { MetadataSanitizer.hasWebsiteArtifacts(it) }
+            val syncProfileEnabled = repository.getSyncValue(KEY_SYNC_INCLUDE_PROFILE) != "0"
+            val syncResumePointsEnabled = repository.getSyncValue(KEY_SYNC_INCLUDE_RESUME_POINTS) != "0"
+            playerEngine.setPlaybackSpeed(savedSpeed)
             RgPlayerColors.applyAccentTheme(savedAccent)
-            _uiState.update {
-                it.copy(
+            _uiState.update { current ->
+                val keepCurrentSelection = current.selectedPlaylistId != selectedId
+                current.copy(
                     allTracks = tracks,
                     playlists = playlists,
                     libraryRoots = roots,
-                    selectedPlaylistId = selectedPlaylist?.id,
-                    selectedPlaylist = selectedPlaylist,
-                    selectedPlaylistEntries = entries,
-                    syncStatus = if (it.syncStatus.isSyncing) it.syncStatus else syncStatus,
+                    selectedPlaylistId = if (keepCurrentSelection) current.selectedPlaylistId else selectedPlaylist?.id,
+                    selectedPlaylist = if (keepCurrentSelection) current.selectedPlaylist else selectedPlaylist,
+                    selectedPlaylistEntries = if (keepCurrentSelection) current.selectedPlaylistEntries else entries,
+                    syncStatus = if (current.syncStatus.isSyncing) current.syncStatus else syncStatus,
                     accentTheme = savedAccent,
                     onboardingDismissed = onboardingDismissed,
                     syncFolderUri = syncFolderUri,
                     syncFolderName = syncFolderName,
                     syncFolderLastSyncedAt = syncFolderLastSyncedAt,
+                    playbackSpeed = savedSpeed,
+                    resumeBehavior = savedResumeBehavior,
+                    userProfile = loadedProfile,
+                    watermarkedTrackCount = watermarkedCount,
+                    syncProfileEnabled = syncProfileEnabled,
+                    syncResumePointsEnabled = syncResumePointsEnabled,
                 )
             }
             // Background pre-warm top artwork bitmaps so Home & Library scroll with zero decode stutter
@@ -236,16 +311,113 @@ class RgPlayerStore(
                 .distinct()
                 .take(30)
             ArtworkBitmapCache.prewarm(topArtworkPaths, maxSizePx = 256)
+            ensureLibraryWatcher(roots.map { it.first })
         }
     }
 
     // ---- Library & Scanning ----
 
+    private fun ensureLibraryWatcher(rootUris: List<String>) {
+        val normalized = rootUris.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        synchronized(watcherLock) {
+            if (normalized == watchedRootsSnapshot) return
+            runCatching { stopLibraryWatcher?.invoke() }
+            stopLibraryWatcher = null
+            watchedRootsSnapshot = normalized
+            if (normalized.isNotEmpty()) {
+                stopLibraryWatcher = runCatching {
+                    libraryBridge.startLibraryWatcher(normalized) { event ->
+                        onLibraryWatcherEvent(event)
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+
+    private fun onLibraryWatcherEvent(event: LibraryDeltaEvent) {
+        synchronized(watcherLock) {
+            if (event.requiresFullDiff) {
+                pendingWatcherNeedsFullDiff = true
+            }
+            pendingWatcherPaths.addAll(event.changedPaths)
+            pendingWatcherJob?.cancel()
+            pendingWatcherJob = scope.launch {
+                delay(WATCHER_DEBOUNCE_MS)
+                val (paths, needsFullDiff) = synchronized(watcherLock) {
+                    val copiedPaths = LinkedHashSet(pendingWatcherPaths)
+                    val full = pendingWatcherNeedsFullDiff
+                    pendingWatcherPaths.clear()
+                    pendingWatcherNeedsFullDiff = false
+                    copiedPaths to full
+                }
+                if (!needsFullDiff && paths.isNotEmpty()) {
+                    applyTargetedFileDelta(paths)
+                } else {
+                    scanLibraryInternal(silent = true)
+                }
+            }
+        }
+    }
+
+    private suspend fun applyTargetedFileDelta(changedPaths: Set<String>) {
+        if (_uiState.value.scanProgress.isScanning) {
+            synchronized(watcherLock) {
+                pendingWatcherPaths.addAll(changedPaths)
+            }
+            return
+        }
+        val roots = repository.getLibraryRoots().map { it.first }
+        if (roots.isEmpty()) return
+        runCatching {
+            val existingTracks = repository.getAllTracks()
+            val deltaTracks = libraryBridge.scanDeltaFiles(changedPaths, roots, existingTracks)
+            if (deltaTracks == null) {
+                scanLibraryInternal(silent = true)
+                return
+            }
+            if (deltaTracks.isEmpty()) return
+            var newlyAdded = 0
+            var updated = 0
+            repository.db.transaction {
+                for (track in deltaTracks) {
+                    val (_, wasExisting) = repository.upsertOrRelinkScannedTrack(scanned = track)
+                    if (wasExisting) updated++ else newlyAdded++
+                }
+            }
+            if (newlyAdded > 0 || updated > 0) {
+                reloadFromDatabase()
+                val msg = when {
+                    newlyAdded > 0 && updated > 0 -> "Auto-detected $newlyAdded new & $updated updated track(s)"
+                    newlyAdded > 0 -> "Auto-added $newlyAdded new track(s)"
+                    else -> "Auto-updated $updated track(s)"
+                }
+                showSnackbar(msg)
+            }
+        }
+    }
+
+    fun syncLibraryDeltaIfNeeded(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force) {
+            val prev = lastAutoDeltaCheckMs.get()
+            if (now - prev < AUTO_DELTA_COOLDOWN_MS) return
+            if (!lastAutoDeltaCheckMs.compareAndSet(prev, now)) return
+        } else {
+            lastAutoDeltaCheckMs.set(now)
+        }
+        scope.launch {
+            if (_uiState.value.scanProgress.isScanning) return@launch
+            val roots = repository.getLibraryRoots().map { it.first }
+            if (roots.isEmpty()) return@launch
+            scanLibraryInternal(silent = true)
+        }
+    }
+
     fun addLibraryRootAndScan(uri: String, displayName: String) {
         scope.launch {
             repository.addLibraryRoot(uri, displayName)
             reloadFromDatabase()
-            scanLibraryInternal()
+            scanLibraryInternal(silent = false)
         }
     }
 
@@ -259,24 +431,78 @@ class RgPlayerStore(
 
     fun rescanLibrary() {
         scope.launch {
-            scanLibraryInternal()
+            scanLibraryInternal(silent = false)
         }
     }
 
-    private suspend fun scanLibraryInternal() {
+    private suspend fun scanLibraryInternal(silent: Boolean = false) {
         if (_uiState.value.scanProgress.isScanning) return
         val roots = repository.getLibraryRoots().map { it.first }
         if (roots.isEmpty()) {
-            showSnackbar("Add a music folder first to scan your local library")
+            if (!silent) showSnackbar("Add a music folder first to scan your local library")
             return
         }
-        _uiState.update { it.copy(scanProgress = ScanProgress(isScanning = true, currentFile = "Preparing scan...")) }
+
+        val existingTracks = repository.getAllTracks()
+        // Ultra-fast OS delta path (e.g. Android 11+ MediaStore GENERATION_MODIFIED > lastGen):
+        // detects 1-2 new songs in ~15ms or confirms 0 changes in 0ms without walking the library!
+        if (existingTracks.isNotEmpty()) {
+            val savedToken = repository.getSyncValue(KEY_LIBRARY_DELTA_TOKEN)
+            val quickDelta = runCatching {
+                libraryBridge.checkQuickDelta(roots, existingTracks, savedToken)
+            }.getOrNull()
+            if (quickDelta != null) {
+                var deltaAdded = 0
+                var deltaUpdated = 0
+                val deltaRemoved = quickDelta.removedTrackIds.size
+                if (quickDelta.changedTracks.isNotEmpty()) {
+                    repository.db.transaction {
+                        for (track in quickDelta.changedTracks) {
+                            val (_, wasExisting) = repository.upsertOrRelinkScannedTrack(scanned = track)
+                            if (wasExisting) deltaUpdated++ else deltaAdded++
+                        }
+                    }
+                }
+                if (quickDelta.removedTrackIds.isNotEmpty()) {
+                    repository.markTrackIdsUnavailable(quickDelta.removedTrackIds)
+                }
+                quickDelta.newToken?.takeIf { it.isNotBlank() }?.let { token ->
+                    repository.setSyncValue(KEY_LIBRARY_DELTA_TOKEN, token)
+                }
+                if (quickDelta.handledAllRoots) {
+                    if (deltaAdded > 0 || deltaUpdated > 0 || deltaRemoved > 0) {
+                        reloadFromDatabase()
+                        val summary = buildString {
+                            if (deltaAdded > 0) append("+$deltaAdded new")
+                            if (deltaUpdated > 0) {
+                                if (isNotEmpty()) append(", ")
+                                append("$deltaUpdated updated")
+                            }
+                            if (deltaRemoved > 0) {
+                                if (isNotEmpty()) append(", ")
+                                append("$deltaRemoved removed")
+                            }
+                        }
+                        showSnackbar("Library synced: $summary")
+                    } else if (!silent) {
+                        showSnackbar("Library is already up to date (${existingTracks.count { it.isAvailableLocally }} tracks)")
+                    }
+                    return
+                }
+            }
+        }
+
+        if (!silent) {
+            _uiState.update { it.copy(scanProgress = ScanProgress(isScanning = true, currentFile = "Preparing scan...")) }
+        }
         runCatching {
-            val existingTracks = repository.getAllTracks()
-            val seenTrackIds = LinkedHashSet<String>(maxOf(existingTracks.size, 64))
+            val latestExisting = repository.getAllTracks()
+            val existingById = latestExisting.associateBy { it.id }
+            val seenTrackIds = LinkedHashSet<String>(maxOf(latestExisting.size, 64))
+            val processedNormalizedUris = LinkedHashSet<String>(maxOf(latestExisting.size, 64))
             val failedRoots = LinkedHashSet<String>()
             val deferredFilenameCandidates = ArrayList<Track>()
-            val existingAvailableContentFileNames = existingTracks
+            val existingAvailableContentFileNames = latestExisting
                 .filter { it.isAvailableLocally && it.localUri.startsWith("content://", ignoreCase = true) }
                 .map { it.fileName.lowercase() }
                 .toHashSet()
@@ -286,8 +512,29 @@ class RgPlayerStore(
 
             fun persistBatch(batch: List<Track>, forceUiReload: Boolean = false) {
                 if (batch.isEmpty()) return
+                val toPersist = ArrayList<Track>()
+                for (track in batch) {
+                    val uriKey = normalizeRootPrefix(track.localUri).ifBlank { track.id }
+                    if (!processedNormalizedUris.add(uriKey)) continue
+                    // Zero-write fast-path: skip SQLite completely for byte-for-byte unchanged cached tracks!
+                    val exactExisting = existingById[track.id]
+                    val isUnchangedInDb = exactExisting != null &&
+                        exactExisting.isAvailableLocally &&
+                        exactExisting.localUri == track.localUri &&
+                        exactExisting.contentHash == track.contentHash &&
+                        exactExisting.fileSize == track.fileSize &&
+                        exactExisting.fileModifiedAt == track.fileModifiedAt &&
+                        exactExisting.relativePath == track.relativePath
+                    if (isUnchangedInDb) {
+                        seenTrackIds.add(exactExisting!!.id)
+                        continue
+                    }
+                    toPersist.add(track)
+                }
+                if (toPersist.isEmpty()) return
+
                 repository.db.transaction {
-                    for (track in batch) {
+                    for (track in toPersist) {
                         val hasDirectMatch = repository.findTrackByContentHash(track.contentHash)?.takeIf { it.id !in seenTrackIds } != null ||
                             repository.findTrackByRelativePath(track.relativePath)?.takeIf { it.id !in seenTrackIds } != null
                         if (!hasDirectMatch && track.fileName.lowercase() in existingAvailableContentFileNames) {
@@ -313,24 +560,28 @@ class RgPlayerStore(
 
             val scannedTracks = libraryBridge.scanRoots(
                 roots = roots,
-                existingTracks = existingTracks,
+                existingTracks = latestExisting,
                 onBatchScanned = { batch -> persistBatch(batch, forceUiReload = false) },
                 onRootInaccessible = { failedRoot -> failedRoots.add(failedRoot) },
                 onProgress = { progress ->
-                    _uiState.update {
-                        it.copy(
-                            scanProgress = progress.copy(
-                                newlyAdded = newlyAdded,
-                                relinked = relinked,
-                            ),
-                        )
+                    if (!silent) {
+                        _uiState.update {
+                            it.copy(
+                                scanProgress = progress.copy(
+                                    newlyAdded = newlyAdded,
+                                    relinked = relinked,
+                                ),
+                            )
+                        }
                     }
                 },
             )
 
-            // Persist any tracks not already flushed via progressive batches
-            val deferredUris = deferredFilenameCandidates.map { it.localUri }.toHashSet()
-            val remainingToPersist = scannedTracks.filter { it.id !in seenTrackIds && it.localUri !in deferredUris }
+            // Process any tracks not already flushed via progressive batches (unchanged tracks hit O(1) zero-write fast-path)
+            val remainingToPersist = scannedTracks.filter { track ->
+                val uriKey = normalizeRootPrefix(track.localUri).ifBlank { track.id }
+                uriKey !in processedNormalizedUris
+            }
             if (remainingToPersist.isNotEmpty()) {
                 persistBatch(remainingToPersist, forceUiReload = false)
             }
@@ -352,34 +603,68 @@ class RgPlayerStore(
 
             val protectedTrackIds = if (failedRoots.size >= roots.size && roots.isNotEmpty()) {
                 // Every configured root was unreachable/disconnected — keep existing availability untouched
-                existingTracks.map { it.id }.toSet()
+                latestExisting.map { it.id }.toSet()
             } else {
-                findProtectedTrackIdsForFailedRoots(existingTracks, failedRoots)
+                findProtectedTrackIdsForFailedRoots(latestExisting, failedRoots)
             }
-            repository.markTracksUnavailableExcept(seenTrackIds, protectedTrackIds)
+            val removedCount = latestExisting.count {
+                it.isAvailableLocally && it.id !in seenTrackIds && it.id !in protectedTrackIds
+            }
+            if (removedCount > 0) {
+                repository.markTracksUnavailableExcept(seenTrackIds, protectedTrackIds)
+            }
 
-            _uiState.update {
-                it.copy(
-                    scanProgress = ScanProgress(
-                        isScanning = false,
-                        scannedFiles = scannedTracks.size,
-                        totalFiles = scannedTracks.size,
-                        newlyAdded = newlyAdded,
-                        relinked = relinked,
-                    ),
-                )
+            libraryBridge.currentLibraryDeltaToken()?.takeIf { it.isNotBlank() }?.let { token ->
+                repository.setSyncValue(KEY_LIBRARY_DELTA_TOKEN, token)
             }
-            reloadFromDatabase()
-            val message = if (failedRoots.isNotEmpty()) {
-                "Scanned ${scannedTracks.size} tracks ($newlyAdded new, $relinked matched). " +
-                    "${failedRoots.size} unavailable folder(s) skipped — their songs were kept intact."
-            } else {
-                "Library scanned: ${scannedTracks.size} tracks ($newlyAdded new, $relinked matched)"
+
+            if (!silent) {
+                _uiState.update {
+                    it.copy(
+                        scanProgress = ScanProgress(
+                            isScanning = false,
+                            scannedFiles = scannedTracks.size,
+                            totalFiles = scannedTracks.size,
+                            newlyAdded = newlyAdded,
+                            relinked = relinked,
+                        ),
+                    )
+                }
             }
-            showSnackbar(message)
+            val anyChange = newlyAdded > 0 || relinked > 0 || removedCount > 0
+            if (anyChange || !silent) {
+                reloadFromDatabase()
+            }
+            if (!silent) {
+                val message = when {
+                    failedRoots.isNotEmpty() ->
+                        "Scanned ${scannedTracks.size} tracks ($newlyAdded new, $relinked updated). " +
+                            "${failedRoots.size} unavailable folder(s) skipped — their songs were kept intact."
+                    newlyAdded == 0 && relinked == 0 && removedCount == 0 ->
+                        "Library up to date (${scannedTracks.size} tracks — 0 changes)"
+                    else ->
+                        "Library scanned: ${scannedTracks.size} tracks ($newlyAdded new, $relinked updated)"
+                }
+                showSnackbar(message)
+            } else if (anyChange) {
+                val summary = buildString {
+                    if (newlyAdded > 0) append("+$newlyAdded new")
+                    if (relinked > 0) {
+                        if (isNotEmpty()) append(", ")
+                        append("$relinked updated")
+                    }
+                    if (removedCount > 0) {
+                        if (isNotEmpty()) append(", ")
+                        append("$removedCount removed")
+                    }
+                }
+                showSnackbar("Library auto-updated: $summary")
+            }
         }.onFailure { err ->
-            _uiState.update { it.copy(scanProgress = ScanProgress(isScanning = false)) }
-            showSnackbar("Scan failed: ${err.message ?: "Unknown error"}")
+            if (!silent) {
+                _uiState.update { it.copy(scanProgress = ScanProgress(isScanning = false)) }
+                showSnackbar("Scan failed: ${err.message ?: "Unknown error"}")
+            }
         }
     }
 
@@ -457,6 +742,7 @@ class RgPlayerStore(
                 coverBase64 = coverBase64,
             )
             reloadFromDatabase()
+            scheduleFolderAutoSync()
             showSnackbar("Created playlist \"${playlist.name}\"")
             onCreated?.invoke(playlist)
         }
@@ -480,6 +766,7 @@ class RgPlayerStore(
                 trackIds = trackIds,
             )
             reloadFromDatabase()
+            scheduleFolderAutoSync()
             showSnackbar("Created playlist \"${playlist.name}\" (${playlist.trackCount} songs)")
             onCreated?.invoke(playlist)
         }
@@ -517,6 +804,7 @@ class RgPlayerStore(
                 clearCover = clearCover,
             )
             reloadFromDatabase()
+            scheduleFolderAutoSync()
             showSnackbar("Updated playlist")
         }
     }
@@ -530,6 +818,7 @@ class RgPlayerStore(
                 }
             }
             reloadFromDatabase()
+            scheduleFolderAutoSync()
             showSnackbar("Playlist deleted")
         }
     }
@@ -538,6 +827,7 @@ class RgPlayerStore(
         scope.launch {
             repository.togglePlaylistPinned(playlistId)
             reloadFromDatabase()
+            scheduleFolderAutoSync()
         }
     }
 
@@ -546,6 +836,7 @@ class RgPlayerStore(
             val added = repository.addTrackToPlaylist(playlistId, trackId)
             val playlistName = repository.getPlaylistById(playlistId)?.name ?: "playlist"
             reloadFromDatabase()
+            if (added) scheduleFolderAutoSync()
             showSnackbar(if (added) "Added to $playlistName" else "Already in $playlistName")
         }
     }
@@ -554,6 +845,7 @@ class RgPlayerStore(
         scope.launch {
             repository.removeTrackFromPlaylist(playlistId, trackId)
             reloadFromDatabase()
+            scheduleFolderAutoSync()
             showSnackbar("Removed from playlist")
         }
     }
@@ -571,6 +863,7 @@ class RgPlayerStore(
                 ?: SortDirection.ASC
             repository.reorderPlaylistTrack(playlistId, fromIndex, toIndex, resolvedDirection)
             reloadFromDatabase()
+            scheduleFolderAutoSync()
         }
     }
 
@@ -578,6 +871,7 @@ class RgPlayerStore(
         scope.launch {
             repository.updatePlaylistSort(playlistId, order, direction)
             reloadFromDatabase()
+            scheduleFolderAutoSync()
         }
     }
 
@@ -924,16 +1218,305 @@ class RgPlayerStore(
         }
     }
 
-    fun seekTo(positionMs: Long) = playerEngine.seekTo(positionMs)
+    fun seekTo(positionMs: Long) {
+        playerEngine.seekTo(positionMs)
+        val current = queueManager.state.value.currentTrack ?: playerEngine.playbackState.value.currentTrack
+        if (current != null) {
+            checkpointContextResume(current, positionMs, force = true)
+        }
+    }
 
     fun setVolume(volume: Float) = playerEngine.setVolume(volume.coerceIn(0f, 1f))
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = (kotlin.math.round(speed.coerceIn(0.5f, 2.5f) * 20f) / 20f)
+        playerEngine.setPlaybackSpeed(clamped)
+        _uiState.update {
+            it.copy(
+                playbackSpeed = clamped,
+                playbackState = it.playbackState.copy(playbackSpeed = clamped),
+            )
+        }
+        scope.launch {
+            repository.setSyncValue(KEY_PLAYBACK_SPEED, clamped.toString())
+        }
+    }
+
+    fun setContextResumeBehavior(behavior: ContextResumeBehavior) {
+        _uiState.update { it.copy(resumeBehavior = behavior) }
+        scope.launch {
+            repository.setSyncValue(KEY_RESUME_BEHAVIOR, behavior.name)
+        }
+        showSnackbar("Folder & playlist resume: ${behavior.label}")
+    }
+
+    fun setSyncProfileEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(syncProfileEnabled = enabled) }
+        scope.launch {
+            repository.setSyncValue(KEY_SYNC_INCLUDE_PROFILE, if (enabled) "1" else "0")
+        }
+    }
+
+    fun setSyncResumePointsEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(syncResumePointsEnabled = enabled) }
+        scope.launch {
+            repository.setSyncValue(KEY_SYNC_INCLUDE_RESUME_POINTS, if (enabled) "1" else "0")
+        }
+    }
+
+    fun updateUserProfile(
+        displayName: String,
+        bio: String = "",
+        avatarBytes: ByteArray? = null,
+        clearAvatar: Boolean = false,
+    ) {
+        scope.launch {
+            val current = repository.getUserProfile()
+            val (nextPath, nextB64) = when {
+                clearAvatar -> null to null
+                avatarBytes != null && avatarBytes.isNotEmpty() -> {
+                    val savedPath = ArtworkCache.saveArtworkBytes(libraryBridge.artworkCacheDir, avatarBytes, "image/jpeg")
+                    val encoded = Base64.getEncoder().encodeToString(avatarBytes)
+                    savedPath to encoded
+                }
+                else -> current.avatarPath to current.avatarBase64
+            }
+            val updated = UserProfile(
+                displayName = displayName.trim(),
+                bio = bio.trim(),
+                avatarPath = nextPath,
+                avatarBase64 = nextB64,
+                updatedAt = System.currentTimeMillis(),
+            )
+            repository.saveUserProfile(updated)
+            _uiState.update { it.copy(userProfile = updated) }
+            showSnackbar("Profile saved")
+            scheduleFolderAutoSync()
+        }
+    }
+
+    fun onEnterPlaylistContext(playlistId: String) {
+        val behavior = _uiState.value.resumeBehavior
+        if (behavior == ContextResumeBehavior.OFF) return
+        val activeCtx = queueManager.state.value.context
+        if (activeCtx?.type == PlaybackContextType.PLAYLIST && activeCtx.id == playlistId &&
+            playerEngine.playbackState.value.currentTrack != null
+        ) {
+            return
+        }
+        scope.launch {
+            val contextKey = buildContextResumeKey(PlaybackContextType.PLAYLIST, playlistId)
+            val saved = repository.getContextResumePoint(contextKey) ?: return@launch
+            if (saved.positionMs < 2_000L && saved.trackId.isBlank()) return@launch
+            val playlist = repository.getPlaylistById(playlistId) ?: return@launch
+            val entries = repository.getPlaylistTrackEntries(playlist.id, playlist.sortOrder, playlist.sortDirection)
+            val tracks = entries.map { it.track }.filter { it.isAvailableLocally }
+            val match = resolveResumeTrack(tracks, saved) ?: return@launch
+            if (behavior == ContextResumeBehavior.AUTO_RESUME) {
+                resumeFromContext(
+                    tracks = tracks,
+                    targetTrack = match,
+                    context = PlaybackContext(playlist.id, playlist.name, PlaybackContextType.PLAYLIST),
+                    positionMs = saved.positionMs,
+                )
+            } else {
+                _uiState.update {
+                    it.copy(
+                        pendingResumePrompt = PendingResumePrompt(
+                            contextKey = contextKey,
+                            contextType = PlaybackContextType.PLAYLIST,
+                            contextId = playlist.id,
+                            contextTitle = playlist.name,
+                            track = match,
+                            positionMs = saved.positionMs,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun onEnterFolderContext(folderPath: String) {
+        val behavior = _uiState.value.resumeBehavior
+        if (behavior == ContextResumeBehavior.OFF) return
+        val activeCtx = queueManager.state.value.context
+        val normFolder = folderPath.replace('\\', '/').trim('/')
+        if (activeCtx?.type == PlaybackContextType.FOLDER &&
+            activeCtx.id.replace('\\', '/').trim('/') == normFolder &&
+            playerEngine.playbackState.value.currentTrack != null
+        ) {
+            return
+        }
+        scope.launch {
+            val contextKey = buildContextResumeKey(PlaybackContextType.FOLDER, normFolder)
+            val saved = repository.getContextResumePoint(contextKey) ?: return@launch
+            val folder = getFolderGroups().firstOrNull {
+                it.path.replace('\\', '/').trim('/').equals(normFolder, ignoreCase = true)
+            } ?: return@launch
+            val tracks = folder.tracks.filter { it.isAvailableLocally }
+            val match = resolveResumeTrack(tracks, saved) ?: return@launch
+            if (behavior == ContextResumeBehavior.AUTO_RESUME) {
+                resumeFromContext(
+                    tracks = tracks,
+                    targetTrack = match,
+                    context = PlaybackContext(folder.path, folder.displayName, PlaybackContextType.FOLDER),
+                    positionMs = saved.positionMs,
+                )
+            } else {
+                _uiState.update {
+                    it.copy(
+                        pendingResumePrompt = PendingResumePrompt(
+                            contextKey = contextKey,
+                            contextType = PlaybackContextType.FOLDER,
+                            contextId = folder.path,
+                            contextTitle = folder.displayName,
+                            track = match,
+                            positionMs = saved.positionMs,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmPendingResume() {
+        val prompt = _uiState.value.pendingResumePrompt ?: return
+        _uiState.update { it.copy(pendingResumePrompt = null) }
+        scope.launch {
+            when (prompt.contextType) {
+                PlaybackContextType.PLAYLIST -> {
+                    val playlist = repository.getPlaylistById(prompt.contextId) ?: return@launch
+                    val tracks = repository.getPlaylistTrackEntries(
+                        playlist.id,
+                        playlist.sortOrder,
+                        playlist.sortDirection,
+                    ).map { it.track }.filter { it.isAvailableLocally }
+                    resumeFromContext(
+                        tracks = tracks,
+                        targetTrack = prompt.track,
+                        context = PlaybackContext(playlist.id, playlist.name, PlaybackContextType.PLAYLIST),
+                        positionMs = prompt.positionMs,
+                    )
+                }
+                PlaybackContextType.FOLDER -> {
+                    val folder = getFolderGroups().firstOrNull { it.path == prompt.contextId } ?: return@launch
+                    val tracks = folder.tracks.filter { it.isAvailableLocally }
+                    resumeFromContext(
+                        tracks = tracks,
+                        targetTrack = prompt.track,
+                        context = PlaybackContext(folder.path, folder.displayName, PlaybackContextType.FOLDER),
+                        positionMs = prompt.positionMs,
+                    )
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    fun dismissPendingResume(clearSaved: Boolean = false) {
+        val prompt = _uiState.value.pendingResumePrompt
+        _uiState.update { it.copy(pendingResumePrompt = null) }
+        if (clearSaved && prompt != null) {
+            scope.launch {
+                repository.clearContextResumePoint(
+                    contextKey = prompt.contextKey,
+                    contextType = prompt.contextType,
+                    contextId = prompt.contextId,
+                    clearedAt = nextMonotonicResumeTimestamp(),
+                )
+                scheduleFolderAutoSync()
+            }
+        }
+    }
+
+    private fun resolveResumeTrack(tracks: List<Track>, saved: ContextResumePoint): Track? {
+        return tracks.firstOrNull { it.id == saved.trackId }
+            ?: saved.trackContentHash.takeIf { it.isNotBlank() }?.let { h -> tracks.firstOrNull { it.contentHash == h } }
+            ?: if (saved.trackContentHash.isBlank()) {
+                saved.trackRelativePath.takeIf { it.isNotBlank() }?.let { p -> tracks.firstOrNull { it.relativePath.equals(p, ignoreCase = true) } }
+                    ?: saved.trackFileName.takeIf { it.isNotBlank() }?.let { n -> tracks.firstOrNull { it.fileName.equals(n, ignoreCase = true) } }
+            } else {
+                null
+            }
+    }
+
+    private fun resumeFromContext(
+        tracks: List<Track>,
+        targetTrack: Track,
+        context: PlaybackContext,
+        positionMs: Long,
+    ) {
+        val idx = tracks.indexOfFirst { it.id == targetTrack.id }
+        if (idx < 0) return
+        val safePos = if (targetTrack.durationMs > 0L) {
+            positionMs.coerceIn(0L, (targetTrack.durationMs - 1_500L).coerceAtLeast(0L))
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
+        val chosen = queueManager.playFromContext(
+            tracks = tracks,
+            startIndex = idx,
+            playbackContext = context,
+        )
+        if (chosen != null) {
+            startPlayingTrack(chosen, startPositionMs = safePos)
+        }
+    }
+
+    private fun nextMonotonicResumeTimestamp(): Long =
+        lastResumeTimestampMs.updateAndGet { prev -> maxOf(System.currentTimeMillis(), prev + 1L) }
+
+    private fun checkpointContextResume(track: Track, positionMs: Long, force: Boolean) {
+        if (_uiState.value.resumeBehavior == ContextResumeBehavior.OFF) return
+        if (contextEndedNaturally) return
+        val qState = queueManager.state.value
+        if (qState.isCurrentTrackFromUserQueue) return
+        val ctx = qState.context ?: return
+        if (ctx.type != PlaybackContextType.PLAYLIST && ctx.type != PlaybackContextType.FOLDER) return
+        if (track.durationMs > 5_000L && positionMs >= track.durationMs - 1_500L) return
+        val now = System.currentTimeMillis()
+        if (!force) {
+            val prev = lastResumeCheckpointAtMs.get()
+            if (now - prev < RESUME_CHECKPOINT_INTERVAL_MS) return
+            if (!lastResumeCheckpointAtMs.compareAndSet(prev, now)) return
+        } else {
+            lastResumeCheckpointAtMs.set(now)
+        }
+        val key = buildContextResumeKey(ctx.type, ctx.id)
+        val clampedPos = positionMs.coerceAtLeast(0L)
+        val monotonicTs = nextMonotonicResumeTimestamp()
+        scope.launch {
+            repository.saveContextResumePoint(
+                ContextResumePoint(
+                    contextKey = key,
+                    contextType = ctx.type,
+                    contextId = ctx.id,
+                    trackId = track.id,
+                    trackContentHash = track.contentHash,
+                    trackRelativePath = track.relativePath,
+                    trackFileName = track.fileName,
+                    trackTitle = track.title,
+                    positionMs = clampedPos,
+                    updatedAt = monotonicTs,
+                    deletedAt = null,
+                ),
+            )
+        }
+    }
 
     fun toggleShuffle() = queueManager.toggleShuffle()
 
     fun cycleRepeatMode() = queueManager.cycleRepeatMode()
 
-    private fun startPlayingTrack(track: Track) {
-        playerEngine.play(track)
+    private fun startPlayingTrack(track: Track, startPositionMs: Long = 0L) {
+        contextEndedNaturally = false
+        playerEngine.setPlaybackSpeed(_uiState.value.playbackSpeed)
+        if (startPositionMs > 0L) {
+            playerEngine.play(track, startPositionMs)
+        } else {
+            playerEngine.play(track)
+        }
+        checkpointContextResume(track, startPositionMs, force = true)
         loadCachedLyrics(track)
     }
 
@@ -1026,6 +1609,7 @@ class RgPlayerStore(
                 updatedAt = System.currentTimeMillis(),
             )
             repository.saveLyrics(record)
+            scheduleFolderAutoSync()
             _uiState.update {
                 it.copy(
                     currentLyrics = record,
@@ -1458,8 +2042,26 @@ class RgPlayerStore(
         }
     }
 
+    fun scheduleFolderAutoSync(delayMs: Long = 1_500L) {
+        val hasFolder = !_uiState.value.syncFolderUri.isNullOrBlank() ||
+            !repository.getSyncValue(KEY_SYNC_FOLDER_URI).isNullOrBlank()
+        if (!hasFolder) return
+        if (_uiState.value.isFolderSyncing) {
+            autoSyncPendingWhileRunning.set(true)
+            return
+        }
+        pendingAutoSyncJob?.cancel()
+        pendingAutoSyncJob = scope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            syncWithFolder(silent = true)
+        }
+    }
+
     fun syncWithFolder(silent: Boolean = false) {
-        if (_uiState.value.isFolderSyncing) return
+        if (_uiState.value.isFolderSyncing) {
+            autoSyncPendingWhileRunning.set(true)
+            return
+        }
         scope.launch {
             val folderUri = repository.getSyncValue(KEY_SYNC_FOLDER_URI)?.takeIf { it.isNotBlank() }
             if (folderUri == null) {
@@ -1508,6 +2110,9 @@ class RgPlayerStore(
                 runCatching { tempIn.delete() }
                 runCatching { tempOut.delete() }
                 _uiState.update { it.copy(isFolderSyncing = false) }
+                if (autoSyncPendingWhileRunning.compareAndSet(true, false)) {
+                    scheduleFolderAutoSync(delayMs = 500L)
+                }
             }
         }
     }
@@ -1657,6 +2262,20 @@ class RgPlayerStore(
         private const val KEY_SYNC_FOLDER_URI = "sync_folder_uri"
         private const val KEY_SYNC_FOLDER_NAME = "sync_folder_name"
         private const val KEY_SYNC_FOLDER_LAST_SYNCED = "sync_folder_last_synced_at"
+        private const val KEY_PLAYBACK_SPEED = "playback_speed"
+        private const val KEY_RESUME_BEHAVIOR = "context_resume_behavior"
+        private const val KEY_SYNC_INCLUDE_PROFILE = "sync_include_profile"
+        private const val KEY_SYNC_INCLUDE_RESUME_POINTS = "sync_include_resume_points"
+        private const val KEY_LIBRARY_DELTA_TOKEN = "library_delta_token"
+        private const val RESUME_CHECKPOINT_INTERVAL_MS = 4_000L
+        private const val WATCHER_DEBOUNCE_MS = 1_500L
+        private const val AUTO_DELTA_COOLDOWN_MS = 15_000L
+
+        fun buildContextResumeKey(type: PlaybackContextType, id: String): String = when (type) {
+            PlaybackContextType.PLAYLIST -> "playlist:${id.trim()}"
+            PlaybackContextType.FOLDER -> "folder:${id.replace('\\', '/').trim('/').lowercase()}"
+            else -> "${type.name.lowercase()}:${id.trim()}"
+        }
 
         /**
          * Identifies existing tracks whose local URI belongs to one of the [failedRoots]
@@ -1706,13 +2325,52 @@ class RgPlayerStore(
     }
 
     fun close() {
+        val qState = queueManager.state.value
+        val current = qState.currentTrack ?: playerEngine.playbackState.value.currentTrack
+        val ctx = qState.context
+        val pos = playerEngine.playbackState.value.positionMs
+        val nearEnd = current != null && current.durationMs > 5_000L && pos >= current.durationMs - 1_500L
+        if (
+            _uiState.value.resumeBehavior != ContextResumeBehavior.OFF &&
+            !contextEndedNaturally &&
+            !qState.isCurrentTrackFromUserQueue &&
+            !nearEnd &&
+            current != null &&
+            ctx != null &&
+            (ctx.type == PlaybackContextType.PLAYLIST || ctx.type == PlaybackContextType.FOLDER)
+        ) {
+            runCatching {
+                repository.saveContextResumePoint(
+                    ContextResumePoint(
+                        contextKey = buildContextResumeKey(ctx.type, ctx.id),
+                        contextType = ctx.type,
+                        contextId = ctx.id,
+                        trackId = current.id,
+                        trackContentHash = current.contentHash,
+                        trackRelativePath = current.relativePath,
+                        trackFileName = current.fileName,
+                        trackTitle = current.title,
+                        positionMs = pos.coerceAtLeast(0L),
+                        updatedAt = nextMonotonicResumeTimestamp(),
+                        deletedAt = null,
+                    ),
+                )
+            }
+        }
+        pendingAutoSyncJob?.cancel()
+        synchronized(watcherLock) {
+            pendingWatcherJob?.cancel()
+            pendingWatcherJob = null
+            runCatching { stopLibraryWatcher?.invoke() }
+            stopLibraryWatcher = null
+        }
+        scope.cancel()
         playerEngine.release()
         metadataService.close()
         lyricsService.close()
         googleDriveSyncService.close()
         updateCheckerService.close()
         repository.db.close()
-        scope.cancel()
     }
 
     private fun sortPlaylists(playlists: List<Playlist>, order: LibrarySortOrder): List<Playlist> {

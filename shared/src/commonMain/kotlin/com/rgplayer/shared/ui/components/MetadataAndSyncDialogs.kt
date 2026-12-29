@@ -91,12 +91,14 @@ import com.rgplayer.shared.model.AccentTheme
 import com.rgplayer.shared.model.BatchMetadataAction
 import com.rgplayer.shared.model.BatchMetadataItem
 import com.rgplayer.shared.model.BatchMetadataState
+import com.rgplayer.shared.model.ContextResumeBehavior
 import com.rgplayer.shared.model.MetadataPatch
 import com.rgplayer.shared.model.MetadataProposal
 import com.rgplayer.shared.model.Playlist
 import com.rgplayer.shared.model.ScanProgress
 import com.rgplayer.shared.model.SyncStatus
 import com.rgplayer.shared.model.Track
+import com.rgplayer.shared.model.UserProfile
 import com.rgplayer.shared.ui.theme.RgPlayerColors
 import com.rgplayer.shared.ui.theme.RgPlayerDimens
 import com.rgplayer.shared.ui.util.decodeImageBitmap
@@ -1137,6 +1139,16 @@ fun SyncAndBackupDialog(
     onChooseSyncFolder: (() -> Unit)? = null,
     onSyncFolderNow: (() -> Unit)? = null,
     onDisconnectSyncFolder: (() -> Unit)? = null,
+    userProfile: UserProfile? = null,
+    onEditProfile: (() -> Unit)? = null,
+    playbackSpeed: Float = 1.0f,
+    onSelectPlaybackSpeed: ((Float) -> Unit)? = null,
+    resumeBehavior: ContextResumeBehavior = ContextResumeBehavior.ASK,
+    onSelectResumeBehavior: ((ContextResumeBehavior) -> Unit)? = null,
+    syncProfileEnabled: Boolean = true,
+    onToggleSyncProfile: ((Boolean) -> Unit)? = null,
+    syncResumePointsEnabled: Boolean = true,
+    onToggleSyncResumePoints: ((Boolean) -> Unit)? = null,
     fullScreen: Boolean = false,
     fullScreenModifier: Modifier = Modifier,
 ) {
@@ -1209,6 +1221,62 @@ fun SyncAndBackupDialog(
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    // Section -1: Synced User Profile (Name & Photo)
+                    if (userProfile != null && onEditProfile != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = RgPlayerColors.BackgroundBase,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                            ) {
+                                UserProfileAvatar(
+                                    profile = userProfile,
+                                    size = 52.dp,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = null,
+                                        tint = RgPlayerColors.BrightAccent,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = userProfile.displayName.ifBlank {
+                                            syncStatus.accountEmail ?: "RG Player Profile"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RgPlayerColors.EssentialBase,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = userProfile.bio.ifBlank {
+                                            "Name & photo sync via Google Drive and .rgplayer backups"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = RgPlayerColors.EssentialSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onEditProfile,
+                                    shape = RoundedCornerShape(999.dp),
+                                ) {
+                                    Text("Edit Profile")
+                                }
+                            }
+                        }
+                    }
+
                     // Section 0: Accent Theme Switcher (RG Blue vs Emerald Green)
                     if (onSelectAccentTheme != null) {
                         Surface(
@@ -1343,6 +1411,57 @@ fun SyncAndBackupDialog(
                                 }
                             }
                         }
+                    }
+
+                    // Section 0.5: Playback Speed & Playlist/Folder Resume Behavior
+                    if (onSelectPlaybackSpeed != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = RgPlayerColors.BackgroundBase,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Playback Speed",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = RgPlayerColors.EssentialBase,
+                                        )
+                                        Text(
+                                            text = "Pitch-preserved playback (natural voice at faster speeds).",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RgPlayerColors.EssentialSecondary,
+                                        )
+                                    }
+                                    Text(
+                                        text = formatPlaybackSpeed(playbackSpeed),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RgPlayerColors.BrightAccent,
+                                    )
+                                }
+                                PlaybackSpeedSelectorRow(
+                                    currentSpeed = playbackSpeed,
+                                    onSelectSpeed = onSelectPlaybackSpeed,
+                                )
+                            }
+                        }
+                    }
+
+                    if (onSelectResumeBehavior != null) {
+                        ContextResumeSettingsCard(
+                            selectedBehavior = resumeBehavior,
+                            onSelectBehavior = onSelectResumeBehavior,
+                            containerColor = RgPlayerColors.BackgroundBase,
+                        )
                     }
 
                     // Section 1: Local Music Folders
@@ -1572,7 +1691,7 @@ fun SyncAndBackupDialog(
                                 color = RgPlayerColors.EssentialBase,
                             )
                             Text(
-                                text = "Export or merge your playlists, track metadata, and offline lyrics between devices without uploading audio.",
+                                text = "Export or merge your playlists, track metadata, offline lyrics, and optional profile or resume positions between devices without uploading audio.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = RgPlayerColors.EssentialSecondary,
                             )
@@ -1772,10 +1891,98 @@ fun SyncAndBackupDialog(
                                         modifier = Modifier.size(20.dp),
                                     )
                                     Text(
-                                        text = "Google Drive Sync (DB, Playlists & Lyrics Only)",
+                                        text = "Google Drive Sync (Metadata & Preferences Only)",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = RgPlayerColors.EssentialBase,
                                     )
+                                }
+                            }
+
+                            Text(
+                                text = "Syncs playlists, covers, track metadata/hashes, offline lyrics, and—when enabled below—your profile (name, bio & photo) and playlist/folder resume positions in Drive's private appDataFolder. Audio files are never uploaded.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RgPlayerColors.EssentialSecondary,
+                            )
+
+                            if (onToggleSyncProfile != null || onToggleSyncResumePoints != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = RgPlayerColors.BackgroundElevated,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "Included in Drive, Sync Folder & Backups",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = RgPlayerColors.EssentialBase,
+                                        )
+                                        if (onToggleSyncProfile != null) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { onToggleSyncProfile(!syncProfileEnabled) },
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Sync Profile",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = RgPlayerColors.EssentialBase,
+                                                    )
+                                                    Text(
+                                                        text = "Include display name, bio & avatar photo",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = RgPlayerColors.EssentialSecondary,
+                                                    )
+                                                }
+                                                Switch(
+                                                    checked = syncProfileEnabled,
+                                                    onCheckedChange = onToggleSyncProfile,
+                                                    colors = SwitchDefaults.colors(
+                                                        checkedThumbColor = RgPlayerColors.OnBrightAccent,
+                                                        checkedTrackColor = RgPlayerColors.BrightAccent,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                        if (onToggleSyncResumePoints != null) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { onToggleSyncResumePoints(!syncResumePointsEnabled) },
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Sync Resume Positions",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = RgPlayerColors.EssentialBase,
+                                                    )
+                                                    Text(
+                                                        text = "Include last played track & timestamp per playlist/folder",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = RgPlayerColors.EssentialSecondary,
+                                                    )
+                                                }
+                                                Switch(
+                                                    checked = syncResumePointsEnabled,
+                                                    onCheckedChange = onToggleSyncResumePoints,
+                                                    colors = SwitchDefaults.colors(
+                                                        checkedThumbColor = RgPlayerColors.OnBrightAccent,
+                                                        checkedTrackColor = RgPlayerColors.BrightAccent,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 

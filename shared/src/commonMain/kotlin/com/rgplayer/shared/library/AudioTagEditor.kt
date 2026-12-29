@@ -77,19 +77,98 @@ object AudioFileHasher {
         return total
     }
 
+    /**
+     * Computes the exact same size + head/middle/tail SHA-256 fingerprint as [hashFile] from a
+     * sequential [InputStream] (including non-seekable Android content providers and streams that
+     * perform short reads).
+     */
     fun hashStream(stream: InputStream, knownSize: Long): String {
+        if (knownSize <= 0L) {
+            val tmp = File.createTempFile("rgplayer_hash_", ".bin")
+            return try {
+                tmp.outputStream().use { out -> stream.copyTo(out) }
+                hashFile(tmp)
+            } finally {
+                runCatching { tmp.delete() }
+            }
+        }
+
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(knownSize.toString().toByteArray())
-        val buf = ByteArray(16384)
-        var totalRead = 0L
-        val maxRead = (SAMPLE_CHUNK_BYTES * 3L)
-        while (totalRead < maxRead) {
-            val read = stream.read(buf)
-            if (read == -1) break
-            digest.update(buf, 0, read)
-            totalRead += read
+
+        if (knownSize <= SAMPLE_CHUNK_BYTES * 3L) {
+            val buf = ByteArray(16384)
+            var remaining = knownSize
+            while (remaining > 0L) {
+                val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                val read = stream.read(buf, 0, toRead)
+                if (read == -1) break
+                if (read > 0) {
+                    digest.update(buf, 0, read)
+                    remaining -= read
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
         }
+
+        val chunkBuf = ByteArray(SAMPLE_CHUNK_BYTES)
+        var cursor = 0L
+
+        // 1. Head [0 .. SAMPLE_CHUNK_BYTES)
+        val firstRead = readStreamExact(stream, chunkBuf, SAMPLE_CHUNK_BYTES)
+        if (firstRead > 0) {
+            digest.update(chunkBuf, 0, firstRead)
+            cursor += firstRead
+        }
+
+        // 2. Middle [midOffset .. midOffset + SAMPLE_CHUNK_BYTES)
+        val midOffset = ((knownSize / 2L) - (SAMPLE_CHUNK_BYTES / 2L)).coerceAtLeast(cursor)
+        val skippedToMid = skipStreamExact(stream, midOffset - cursor)
+        cursor += skippedToMid
+        val midRead = readStreamExact(stream, chunkBuf, SAMPLE_CHUNK_BYTES)
+        if (midRead > 0) {
+            digest.update(chunkBuf, 0, midRead)
+            cursor += midRead
+        }
+
+        // 3. Tail [tailOffset .. knownSize)
+        val tailOffset = (knownSize - SAMPLE_CHUNK_BYTES).coerceAtLeast(cursor)
+        val skippedToTail = skipStreamExact(stream, tailOffset - cursor)
+        cursor += skippedToTail
+        val tailToRead = (knownSize - cursor).coerceIn(0L, SAMPLE_CHUNK_BYTES.toLong()).toInt()
+        val tailRead = readStreamExact(stream, chunkBuf, tailToRead)
+        if (tailRead > 0) {
+            digest.update(chunkBuf, 0, tailRead)
+        }
+
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun readStreamExact(stream: InputStream, buf: ByteArray, count: Int): Int {
+        var total = 0
+        while (total < count) {
+            val read = stream.read(buf, total, count - total)
+            if (read == -1) break
+            if (read > 0) total += read
+        }
+        return total
+    }
+
+    private fun skipStreamExact(stream: InputStream, bytesToSkip: Long): Long {
+        if (bytesToSkip <= 0L) return 0L
+        var remaining = bytesToSkip
+        val discard = ByteArray(16384)
+        while (remaining > 0L) {
+            val skipped = stream.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                val read = stream.read(discard, 0, minOf(discard.size.toLong(), remaining).toInt())
+                if (read == -1) break
+                if (read > 0) remaining -= read
+            }
+        }
+        return bytesToSkip - remaining
     }
 }
 

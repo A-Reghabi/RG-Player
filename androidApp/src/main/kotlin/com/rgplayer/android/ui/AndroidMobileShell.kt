@@ -88,6 +88,7 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
@@ -98,6 +99,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.UploadFile
@@ -155,6 +157,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rgplayer.android.R
 import com.rgplayer.shared.model.AccentTheme
+import com.rgplayer.shared.model.ContextResumeBehavior
 import com.rgplayer.shared.model.FolderGroup
 import com.rgplayer.shared.model.LibrarySortOrder
 import com.rgplayer.shared.model.PlaybackContextType
@@ -165,14 +168,19 @@ import com.rgplayer.shared.model.RepeatMode
 import com.rgplayer.shared.model.RgPlayerAppInfo
 import com.rgplayer.shared.model.SortDirection
 import com.rgplayer.shared.model.Track
+import com.rgplayer.shared.model.UserProfile
 import com.rgplayer.shared.search.TrackSearchEngine
 import kotlinx.coroutines.flow.StateFlow
 import com.rgplayer.shared.state.RgPlayerStore
 import com.rgplayer.shared.state.RgPlayerUiState
 import com.rgplayer.shared.ui.components.AddToPlaylistDialog
 import com.rgplayer.shared.ui.components.BatchMetadataFixerDialog
+import com.rgplayer.shared.ui.components.ContextResumePromptDialog
+import com.rgplayer.shared.ui.components.ContextResumeSettingsCard
 import com.rgplayer.shared.ui.components.CreatePlaylistDialog
 import com.rgplayer.shared.ui.components.MetadataFixerDialog
+import com.rgplayer.shared.ui.components.PlaybackSpeedDialog
+import com.rgplayer.shared.ui.components.PlaybackSpeedSelectorRow
 import com.rgplayer.shared.ui.components.PlaylistCollageArtwork
 import com.rgplayer.shared.ui.components.QueuePanelContent
 import com.rgplayer.shared.ui.components.SortOrderDialog
@@ -182,6 +190,9 @@ import com.rgplayer.shared.ui.components.SwipeableTrackRow
 import com.rgplayer.shared.ui.components.SyncAndBackupDialog
 import com.rgplayer.shared.ui.components.SyncedLyricsContent
 import com.rgplayer.shared.ui.components.TrackArtwork
+import com.rgplayer.shared.ui.components.UserProfileAvatar
+import com.rgplayer.shared.ui.components.UserProfileEditorDialog
+import com.rgplayer.shared.ui.components.formatPlaybackSpeed
 import com.rgplayer.shared.ui.theme.RgPlayerColors
 import com.rgplayer.shared.ui.theme.RgPlayerDimens
 import com.rgplayer.shared.update.UpdateCheckStatus
@@ -256,6 +267,8 @@ fun AndroidMobileShell(
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSyncDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showProfileEditor by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
     var showCreateSheet by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
@@ -312,11 +325,22 @@ fun AndroidMobileShell(
         }
     }
 
-    // Synchronize selectedPlaylistId with DetailRoute.
+    // Synchronize selectedPlaylistId with DetailRoute and trigger per-playlist resume check.
     LaunchedEffect(detailRoute) {
         when (val route = detailRoute) {
-            is DetailRoute.PlaylistDetail -> store.selectPlaylist(route.playlistId)
+            is DetailRoute.PlaylistDetail -> {
+                store.selectPlaylist(route.playlistId)
+                store.onEnterPlaylistContext(route.playlistId)
+            }
             else -> store.selectPlaylist(null)
+        }
+    }
+
+    // Trigger per-folder resume check when entering a folder.
+    LaunchedEffect(selectedFolderPath) {
+        val path = selectedFolderPath
+        if (!path.isNullOrBlank()) {
+            store.onEnterFolderContext(path)
         }
     }
 
@@ -338,12 +362,13 @@ fun AndroidMobileShell(
 
     // Handle system back button cleanly across layers.
     val hasFullScreenDrawerPage =
-        showSettingsSheet || showSyncDialog || uiState.batchMetadataState.isOpen || uiState.metadataTargetTrack != null
+        showSettingsSheet || showProfileEditor || showSyncDialog || uiState.batchMetadataState.isOpen || uiState.metadataTargetTrack != null
     BackHandler(enabled = drawerState.isOpen || hasFullScreenDrawerPage || showQueueSheet || showNowPlaying || selectedFolderPath != null || detailRoute != null || activeTab != MobileTab.HOME) {
         when {
             drawerState.isOpen -> coroutineScope.launch { drawerState.close() }
             uiState.metadataTargetTrack != null -> if (!uiState.isApplyingMetadata) store.closeMetadataFixer()
             uiState.batchMetadataState.isOpen -> if (!uiState.batchMetadataState.isScanning && !uiState.batchMetadataState.isApplying) store.closeBatchMetadataFixer()
+            showProfileEditor -> showProfileEditor = false
             showSyncDialog -> showSyncDialog = false
             showSettingsSheet -> showSettingsSheet = false
             showQueueSheet -> showQueueSheet = false
@@ -375,17 +400,29 @@ fun AndroidMobileShell(
                     uiState = uiState,
                     hasAudioPermission = hasAudioPermission,
                     hasNotificationPermission = hasNotificationPermission,
+                    onOpenProfile = {
+                        coroutineScope.launch {
+                            drawerState.snapTo(DrawerValue.Closed)
+                            showProfileEditor = true
+                        }
+                    },
                     onOpenSync = {
-                        coroutineScope.launch { drawerState.close() }
-                        showSyncDialog = true
+                        coroutineScope.launch {
+                            drawerState.snapTo(DrawerValue.Closed)
+                            showSyncDialog = true
+                        }
                     },
                     onOpenSettings = {
-                        coroutineScope.launch { drawerState.close() }
-                        showSettingsSheet = true
+                        coroutineScope.launch {
+                            drawerState.snapTo(DrawerValue.Closed)
+                            showSettingsSheet = true
+                        }
                     },
                     onOpenBatchFixer = {
-                        coroutineScope.launch { drawerState.close() }
-                        store.openBatchMetadataFixer()
+                        coroutineScope.launch {
+                            drawerState.snapTo(DrawerValue.Closed)
+                            store.openBatchMetadataFixer()
+                        }
                     },
                     onRescanLibrary = {
                         coroutineScope.launch { drawerState.close() }
@@ -701,25 +738,32 @@ fun AndroidMobileShell(
                     onAddToPlaylist = { openAddToPlaylist(track) },
                     onOpenMetadataFixer = { store.openMetadataFixer(track) },
                     onOpenQueue = { showQueueSheet = true },
+                    onOpenSpeedDialog = { showSpeedDialog = true },
                     onFetchLyrics = { force -> store.fetchLyricsForTrack(track, forceRefresh = force) },
                     onSaveManualLyrics = { synced, plain -> store.saveManualLyrics(track, synced, plain) },
                 )
             }
         }
 
-        // Full-Screen Settings Screen (non-draggable — scrolling down will NEVER accidentally dismiss Settings!)
+        // Full-Screen Settings Screen (LazyColumn + precomputed state for silky 60/120fps scrolling)
         AnimatedVisibility(
             visible = showSettingsSheet,
-            enter = slideInHorizontally(tween(220)) { it / 4 } + fadeIn(tween(180)),
-            exit = slideOutHorizontally(tween(190)) { it / 4 } + fadeOut(tween(150)),
+            enter = slideInHorizontally(tween(200)) { it / 5 } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(tween(170)) { it / 5 } + fadeOut(tween(130)),
         ) {
             AndroidSettingsSheetContent(
                 uiState = uiState,
                 hasAudioPermission = hasAudioPermission,
                 hasNotificationPermission = hasNotificationPermission,
                 hasBluetoothPermission = hasBluetoothPermission,
-                watermarkedCount = store.getWatermarkedTrackCount(),
+                watermarkedCount = uiState.watermarkedTrackCount,
                 onSelectAccentTheme = { store.setAccentTheme(it) },
+                onSelectPlaybackSpeed = { store.setPlaybackSpeed(it) },
+                onSelectResumeBehavior = { store.setContextResumeBehavior(it) },
+                onOpenProfile = {
+                    showSettingsSheet = false
+                    showProfileEditor = true
+                },
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 onOpenNotificationSettings = onOpenNotificationSettings,
                 onRequestAudioPermission = onRequestAudioPermission,
@@ -745,6 +789,30 @@ fun AndroidMobileShell(
                 },
                 onCheckUpdates = { store.checkForUpdates(detectAndroidUpdatePlatform()) },
                 onClose = { showSettingsSheet = false },
+            )
+        }
+
+        // Full-Screen Profile Editor Page (Name, Bio & Synced Profile Photo)
+        AnimatedVisibility(
+            visible = showProfileEditor,
+            enter = slideInHorizontally(tween(200)) { it / 5 } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(tween(170)) { it / 5 } + fadeOut(tween(130)),
+        ) {
+            UserProfileEditorDialog(
+                profile = uiState.userProfile,
+                connectedEmail = uiState.syncStatus.accountEmail,
+                onPickAvatarImage = onPickPlaylistCoverImage,
+                onSave = { name, bio, avatarBytes, clearAvatar ->
+                    store.updateUserProfile(
+                        displayName = name,
+                        bio = bio,
+                        avatarBytes = avatarBytes,
+                        clearAvatar = clearAvatar,
+                    )
+                },
+                onDismiss = { showProfileEditor = false },
+                fullScreen = true,
+                fullScreenModifier = Modifier.statusBarsPadding().navigationBarsPadding(),
             )
         }
 
@@ -775,7 +843,7 @@ fun AndroidMobileShell(
                 onDismiss = { showSyncDialog = false },
                 accentTheme = uiState.accentTheme,
                 onSelectAccentTheme = { store.setAccentTheme(it) },
-                watermarkedTrackCount = store.getWatermarkedTrackCount(),
+                watermarkedTrackCount = uiState.watermarkedTrackCount,
                 onCleanWebsiteWatermarks = { store.cleanWebsiteArtifactsAcrossLibrary(writeToAudioFiles = true) },
                 updateCheckState = uiState.updateCheckState,
                 onCheckUpdates = { store.checkForUpdates(detectAndroidUpdatePlatform()) },
@@ -786,6 +854,10 @@ fun AndroidMobileShell(
                 onChooseSyncFolder = onPickSyncFolder,
                 onSyncFolderNow = { store.syncWithFolder() },
                 onDisconnectSyncFolder = { store.clearSyncFolder() },
+                syncProfileEnabled = uiState.syncProfileEnabled,
+                onToggleSyncProfile = store::setSyncProfileEnabled,
+                syncResumePointsEnabled = uiState.syncResumePointsEnabled,
+                onToggleSyncResumePoints = store::setSyncResumePointsEnabled,
                 fullScreen = true,
                 fullScreenModifier = Modifier.statusBarsPadding().navigationBarsPadding(),
             )
@@ -1029,6 +1101,23 @@ fun AndroidMobileShell(
             onDismiss = { addToPlaylistTrack = null },
         )
     }
+
+    if (showSpeedDialog) {
+        PlaybackSpeedDialog(
+            currentSpeed = uiState.playbackSpeed,
+            onSelectSpeed = { store.setPlaybackSpeed(it) },
+            onDismiss = { showSpeedDialog = false },
+        )
+    }
+
+    uiState.pendingResumePrompt?.let { prompt ->
+        ContextResumePromptDialog(
+            prompt = prompt,
+            onContinue = { store.confirmPendingResume() },
+            onStartFresh = { store.dismissPendingResume(clearSaved = true) },
+            onDismiss = { store.dismissPendingResume(clearSaved = false) },
+        )
+    }
 }
 
 // ============================================================================
@@ -1212,7 +1301,7 @@ private fun HomeTabScreen(
         ) {
             item(key = "profile_avatar") {
                 ProfileAvatarButton(
-                    isConnected = !uiState.syncStatus.accountEmail.isNullOrBlank(),
+                    profile = uiState.userProfile,
                     onClick = onOpenProfileDrawer,
                 )
                 Spacer(Modifier.width(4.dp))
@@ -2083,7 +2172,7 @@ private fun SearchTabScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ProfileAvatarButton(
-                        isConnected = !uiState.syncStatus.accountEmail.isNullOrBlank(),
+                        profile = uiState.userProfile,
                         onClick = onOpenProfileDrawer,
                     )
                     Spacer(Modifier.width(12.dp))
@@ -2436,7 +2525,7 @@ private fun YourLibraryTabScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ProfileAvatarButton(
-                        isConnected = !uiState.syncStatus.accountEmail.isNullOrBlank(),
+                        profile = uiState.userProfile,
                         onClick = onOpenProfileDrawer,
                     )
                     Spacer(Modifier.width(12.dp))
@@ -4304,6 +4393,7 @@ private fun NowPlayingFullScreenSheet(
     onAddToPlaylist: () -> Unit,
     onOpenMetadataFixer: () -> Unit,
     onOpenQueue: () -> Unit,
+    onOpenSpeedDialog: () -> Unit,
     onFetchLyrics: (Boolean) -> Unit,
     onSaveManualLyrics: (String?, String?) -> Unit,
 ) {
@@ -4640,6 +4730,12 @@ private fun NowPlayingFullScreenSheet(
                 },
                 highlighted = uiState.queueState.userQueue.isNotEmpty(),
                 onClick = onOpenQueue,
+            )
+            NowPlayingActionPill(
+                icon = Icons.Rounded.Speed,
+                label = formatPlaybackSpeed(uiState.playbackSpeed),
+                highlighted = abs(uiState.playbackSpeed - 1.0f) >= 0.02f,
+                onClick = onOpenSpeedDialog,
             )
             NowPlayingActionPill(
                 icon = Icons.Rounded.AutoFixHigh,
@@ -5009,15 +5105,13 @@ private fun buildCollectionSubtitle(
 
 @Composable
 private fun ProfileAvatarButton(
-    isConnected: Boolean,
+    profile: UserProfile,
     onClick: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .size(34.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
+    UserProfileAvatar(
+        profile = profile,
+        size = 34.dp,
+        modifier = Modifier.clickable(onClick = onClick),
     ) {
         Image(
             painter = painterResource(R.drawable.rg_player_logo_transparent),
@@ -5025,18 +5119,6 @@ private fun ProfileAvatarButton(
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
         )
-        if (isConnected) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(RgPlayerColors.BackgroundBase)
-                    .padding(1.5.dp)
-                    .clip(CircleShape)
-                    .background(RgPlayerColors.BrightAccent),
-            )
-        }
     }
 }
 
@@ -5045,6 +5127,7 @@ private fun ProfileDrawerContent(
     uiState: RgPlayerUiState,
     hasAudioPermission: Boolean,
     hasNotificationPermission: Boolean,
+    onOpenProfile: () -> Unit,
     onOpenSync: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenBatchFixer: () -> Unit,
@@ -5052,6 +5135,8 @@ private fun ProfileDrawerContent(
     onToggleAccent: () -> Unit,
 ) {
     val accountEmail = uiState.syncStatus.accountEmail?.takeIf { it.isNotBlank() }
+    val profile = uiState.userProfile
+    val displayTitle = profile.displayName.ifBlank { accountEmail ?: "RG Player Local Profile" }
     val missingPerms = (!hasAudioPermission || !hasNotificationPermission)
 
     Column(
@@ -5060,24 +5145,29 @@ private fun ProfileDrawerContent(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // modern Profile Header
+        // Profile Header (shows custom synced avatar + display name; tap to edit profile)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpenSync)
+                .clickable(onClick = onOpenProfile)
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(
-                painter = painterResource(R.drawable.rg_player_logo_transparent),
-                contentDescription = "RG Player",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(48.dp),
-            )
+            UserProfileAvatar(
+                profile = profile,
+                size = 48.dp,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.rg_player_logo_transparent),
+                    contentDescription = "RG Player",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = accountEmail ?: "RG Player Local Profile",
+                    text = displayTitle,
                     color = RgPlayerColors.EssentialBase,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
@@ -5086,10 +5176,10 @@ private fun ProfileDrawerContent(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (accountEmail != null) {
-                        "Google Drive synced • Tap to manage"
-                    } else {
-                        "${uiState.allTracks.size} songs • ${uiState.playlists.size} playlists"
+                    text = when {
+                        profile.bio.isNotBlank() -> profile.bio
+                        accountEmail != null -> "Google Drive synced • Tap to edit profile"
+                        else -> "${uiState.allTracks.size} songs • ${uiState.playlists.size} playlists"
                     },
                     color = RgPlayerColors.EssentialSecondary,
                     fontSize = 12.sp,
@@ -5097,10 +5187,23 @@ private fun ProfileDrawerContent(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            Icon(
+                imageVector = Icons.Rounded.Edit,
+                contentDescription = "Edit profile",
+                tint = RgPlayerColors.EssentialSecondary,
+                modifier = Modifier.size(18.dp),
+            )
         }
 
         HorizontalDivider(color = RgPlayerColors.Divider)
         Spacer(Modifier.height(8.dp))
+
+        DrawerMenuItem(
+            icon = Icons.Rounded.Person,
+            title = "Edit Profile",
+            subtitle = "Customize display name & avatar (syncs with Drive)",
+            onClick = onOpenProfile,
+        )
 
         DrawerMenuItem(
             icon = Icons.Rounded.CloudSync,
@@ -5249,6 +5352,9 @@ private fun AndroidSettingsSheetContent(
     hasBluetoothPermission: Boolean,
     watermarkedCount: Int,
     onSelectAccentTheme: (AccentTheme) -> Unit,
+    onSelectPlaybackSpeed: (Float) -> Unit,
+    onSelectResumeBehavior: (ContextResumeBehavior) -> Unit,
+    onOpenProfile: () -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onRequestAudioPermission: () -> Unit,
@@ -5298,64 +5404,191 @@ private fun AndroidSettingsSheetContent(
         }
         HorizontalDivider(color = RgPlayerColors.Divider)
 
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(top = 14.dp, bottom = 32.dp),
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-
-        // 1. Appearance / Accent Theme
-        SettingsSectionHeader("Appearance")
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AccentTheme.entries.forEach { theme ->
-                val selected = uiState.accentTheme == theme
-                val swatchColor = if (theme == AccentTheme.RG_BLUE) Color(0xFF1D9BF0) else Color(0xFF1ED760)
+        // 0. Profile Card (synced with Google Drive)
+        item(key = "settings_profile") {
+            Column {
+                SettingsSectionHeader("Profile")
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selected) swatchColor.copy(alpha = 0.16f) else RgPlayerColors.BackgroundBase,
-                    border = BorderStroke(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) swatchColor else RgPlayerColors.Divider,
-                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    color = RgPlayerColors.BackgroundBase,
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelectAccentTheme(theme) },
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenProfile),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(14.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(swatchColor),
-                        )
-                        Text(
-                            text = if (theme == AccentTheme.RG_BLUE) "Electric Azure" else "Emerald Green",
-                            color = RgPlayerColors.EssentialBase,
-                            fontSize = 13.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        UserProfileAvatar(
+                            profile = uiState.userProfile,
+                            size = 44.dp,
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.rg_player_logo_transparent),
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = uiState.userProfile.displayName.ifBlank {
+                                    uiState.syncStatus.accountEmail ?: "Set up your profile"
+                                },
+                                color = RgPlayerColors.EssentialBase,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = uiState.userProfile.bio.ifBlank {
+                                    "Customize name & photo • Syncs with Google Drive"
+                                },
+                                color = RgPlayerColors.EssentialSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit profile",
+                            tint = RgPlayerColors.BrightAccent,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(18.dp))
+        // 1. Appearance / Accent Theme
+        item(key = "settings_appearance") {
+            Column {
+                SettingsSectionHeader("Appearance")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AccentTheme.entries.forEach { theme ->
+                        val selected = uiState.accentTheme == theme
+                        val swatchColor = if (theme == AccentTheme.RG_BLUE) Color(0xFF1D9BF0) else Color(0xFF1ED760)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) swatchColor.copy(alpha = 0.16f) else RgPlayerColors.BackgroundBase,
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) swatchColor else RgPlayerColors.Divider,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onSelectAccentTheme(theme) },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor),
+                                )
+                                Text(
+                                    text = if (theme == AccentTheme.RG_BLUE) "Electric Azure" else "Emerald Green",
+                                    color = RgPlayerColors.EssentialBase,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
-        // 2. Notifications, Lock Screen & Live Media Pill (Android 13-16 / Now Bar / Dynamic Island)
-        SettingsSectionHeader("Notifications, Lock Screen & Live Pill")
+        // 2. Playback Speed & Per-Playlist / Per-Folder Resume
+        item(key = "settings_speed_and_resume") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsSectionHeader("Playback Speed & Resume")
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = RgPlayerColors.BackgroundBase,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Speed,
+                                    contentDescription = null,
+                                    tint = RgPlayerColors.BrightAccent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column {
+                                    Text(
+                                        text = "Playback Speed",
+                                        color = RgPlayerColors.EssentialBase,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Pitch-preserved • natural voice at any speed",
+                                        color = RgPlayerColors.EssentialSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = formatPlaybackSpeed(uiState.playbackSpeed),
+                                color = RgPlayerColors.BrightAccent,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        PlaybackSpeedSelectorRow(
+                            currentSpeed = uiState.playbackSpeed,
+                            onSelectSpeed = onSelectPlaybackSpeed,
+                        )
+                    }
+                }
+
+                ContextResumeSettingsCard(
+                    selectedBehavior = uiState.resumeBehavior,
+                    onSelectBehavior = onSelectResumeBehavior,
+                    containerColor = RgPlayerColors.BackgroundBase,
+                )
+            }
+        }
+
+        // 3. Notifications, Lock Screen & Live Media Pill
+        item(key = "settings_notifications") {
+            Column {
+                SettingsSectionHeader("Notifications, Lock Screen & Live Pill")
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = RgPlayerColors.BackgroundBase,
@@ -5436,11 +5669,13 @@ private fun AndroidSettingsSheetContent(
                 }
             }
         }
+            }
+        }
 
-        Spacer(Modifier.height(18.dp))
-
-        // 3. Storage & Audio Permissions
-        SettingsSectionHeader("Storage & Music Library")
+        // 4. Storage & Audio Permissions
+        item(key = "settings_storage") {
+            Column {
+                SettingsSectionHeader("Storage & Music Library")
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = RgPlayerColors.BackgroundBase,
@@ -5585,11 +5820,13 @@ private fun AndroidSettingsSheetContent(
                 }
             }
         }
+            }
+        }
 
-        Spacer(Modifier.height(18.dp))
-
-        // 4. Playback & Local Smart Radio
-        SettingsSectionHeader("Playback & Local Smart Radio")
+        // 5. Playback & Local Smart Radio
+        item(key = "settings_smart_radio") {
+            Column {
+                SettingsSectionHeader("Local Smart Radio")
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = RgPlayerColors.BackgroundBase,
@@ -5643,11 +5880,13 @@ private fun AndroidSettingsSheetContent(
                 }
             }
         }
+            }
+        }
 
-        Spacer(Modifier.height(18.dp))
-
-        // 5. Metadata Hygiene & Sync Shortcuts
-        SettingsSectionHeader("Tags & Cloud Sync")
+        // 6. Metadata Hygiene & Sync Shortcuts
+        item(key = "settings_tags_sync") {
+            Column {
+                SettingsSectionHeader("Tags & Cloud Sync")
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = RgPlayerColors.BackgroundBase,
@@ -5680,11 +5919,13 @@ private fun AndroidSettingsSheetContent(
                 )
             }
         }
+            }
+        }
 
-        Spacer(Modifier.height(18.dp))
-
-        // 6. About RG Player (Creator & GitHub Repository)
-        SettingsSectionHeader("About")
+        // 7. About RG Player (Creator & GitHub Repository)
+        item(key = "settings_about") {
+            Column {
+                SettingsSectionHeader("About")
         val uriHandler = LocalUriHandler.current
         Surface(
             shape = RoundedCornerShape(12.dp),
@@ -5886,6 +6127,11 @@ private fun AndroidSettingsSheetContent(
                     else -> Unit
                 }
             }
+        }
+        }
+        }
+        item(key = "settings_bottom_spacer") {
+            Spacer(Modifier.height(16.dp))
         }
         }
     }

@@ -2,6 +2,7 @@ package com.rgplayer.android.library
 
 import android.content.ContentUris
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -9,6 +10,8 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Size
@@ -17,7 +20,11 @@ import com.rgplayer.shared.library.ArtworkCache
 import com.rgplayer.shared.library.AudioFileHasher
 import com.rgplayer.shared.library.AudioTagEditor
 import com.rgplayer.shared.library.AudioTagSnapshot
+import com.rgplayer.shared.library.LibraryDeltaEvent
 import com.rgplayer.shared.library.PlatformLibraryBridge
+import com.rgplayer.shared.library.QuickDeltaResult
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import com.rgplayer.shared.model.MetadataPatch
 import com.rgplayer.shared.model.ScanProgress
 import com.rgplayer.shared.model.Track
@@ -114,17 +121,18 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
         val allTracks = ArrayList<Track>(total)
         val pendingBatch = ArrayList<Track>(BATCH_SIZE)
         val batchMutex = Mutex()
-        val semaphore = Semaphore(SCAN_WORKERS)
+        val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(SCAN_WORKERS, 10)
+        val semaphore = Semaphore(workerCount)
         val scannedCounter = AtomicInteger(0)
         val lastProgressEmitMs = AtomicLong(0L)
         val now = System.currentTimeMillis()
 
-        suspend fun recordTrack(track: Track) {
+        suspend fun recordTrack(track: Track, isUnchangedCacheHit: Boolean) {
             if (!seenHashes.add(track.contentHash)) return
             var toFlush: List<Track>? = null
             batchMutex.withLock {
                 allTracks.add(track)
-                if (onBatchScanned != null) {
+                if (onBatchScanned != null && !isUnchangedCacheHit) {
                     pendingBatch.add(track)
                     if (pendingBatch.size >= BATCH_SIZE) {
                         toFlush = ArrayList(pendingBatch)
@@ -145,14 +153,24 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
                         val cached = existingByUri[candidate.localUri]
                             ?: existingByRelPath[candidate.relativePath.lowercase()]
 
-                        val track = if (
-                            cached != null &&
+                        val mtimeMatches = cached != null && (
+                            cached.fileModifiedAt == candidate.fileModifiedAt ||
+                                (cached.fileModifiedAt > 0L && candidate.fileModifiedAt > 0L &&
+                                    abs(cached.fileModifiedAt - candidate.fileModifiedAt) <= 2_000L)
+                            )
+                        val cacheHit = cached != null &&
                             candidate.fileSize > 0L &&
                             cached.fileSize == candidate.fileSize &&
-                            cached.fileModifiedAt == candidate.fileModifiedAt &&
+                            mtimeMatches &&
                             cached.contentHash.isNotBlank()
-                        ) {
-                            cached.copy(
+
+                        val isUnchangedInDb = cacheHit &&
+                            cached!!.isAvailableLocally &&
+                            cached.localUri == candidate.localUri &&
+                            cached.relativePath == candidate.relativePath.ifBlank { cached.relativePath }
+
+                        val track = if (cacheHit) {
+                            cached!!.copy(
                                 localUri = candidate.localUri,
                                 relativePath = candidate.relativePath.ifBlank { cached.relativePath },
                                 fileName = candidate.fileName,
@@ -163,7 +181,7 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
                         }
 
                         if (track != null) {
-                            recordTrack(track)
+                            recordTrack(track, isUnchangedCacheHit = isUnchangedInDb)
                         }
 
                         val done = scannedCounter.incrementAndGet()
@@ -203,6 +221,144 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
         )
 
         allTracks
+    }
+
+    override fun startLibraryWatcher(
+        roots: List<String>,
+        onDelta: (LibraryDeltaEvent) -> Unit,
+    ): () -> Unit {
+        if (roots.isEmpty()) return { }
+        val stopped = AtomicBoolean(false)
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                if (!stopped.get()) {
+                    onDelta(LibraryDeltaEvent(requiresFullDiff = true))
+                }
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                if (!stopped.get()) {
+                    onDelta(LibraryDeltaEvent(requiresFullDiff = true))
+                }
+            }
+        }
+        val registered = runCatching {
+            appContext.contentResolver.registerContentObserver(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer,
+            )
+            true
+        }.getOrDefault(false)
+        if (!registered) return { }
+        return {
+            if (stopped.compareAndSet(false, true)) {
+                runCatching { appContext.contentResolver.unregisterContentObserver(observer) }
+            }
+        }
+    }
+
+    override fun currentLibraryDeltaToken(): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return runCatching {
+            val version = MediaStore.getVersion(appContext)
+            val generation = MediaStore.getGeneration(appContext, MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            "$version:$generation"
+        }.getOrNull()
+    }
+
+    override suspend fun checkQuickDelta(
+        roots: List<String>,
+        existingTracks: List<Track>,
+        lastToken: String?,
+    ): QuickDeltaResult? = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@withContext null
+        val normalizedRoots = roots.map { it.trim() }.filter { it.isNotEmpty() }
+        val hasMediaStoreRoot = normalizedRoots.any { it.equals(MEDIA_STORE_AUDIO_ROOT, ignoreCase = true) }
+        if (!hasMediaStoreRoot) return@withContext null
+
+        val currentToken = currentLibraryDeltaToken() ?: return@withContext null
+        val parts = lastToken?.split(':')
+        val prevVersion = parts?.getOrNull(0)
+        val prevGeneration = parts?.getOrNull(1)?.toLongOrNull()
+        val curParts = currentToken.split(':')
+        val curVersion = curParts.getOrNull(0)
+        val curGeneration = curParts.getOrNull(1)?.toLongOrNull()
+
+        if (prevVersion == null || prevGeneration == null || curVersion == null || curGeneration == null) {
+            return@withContext null
+        }
+        if (prevVersion != curVersion || curGeneration < prevGeneration) {
+            // MediaStore volume was rebuilt or reset — fall back to fast incremental scan
+            return@withContext null
+        }
+
+        val onlyMediaStore = normalizedRoots.all { it.equals(MEDIA_STORE_AUDIO_ROOT, ignoreCase = true) }
+        if (curGeneration == prevGeneration) {
+            // Zero audio changes in MediaStore since last scan — instant 0ms no-op!
+            return@withContext QuickDeltaResult(
+                changedTracks = emptyList(),
+                removedTrackIds = emptySet(),
+                newToken = currentToken,
+                handledAllRoots = onlyMediaStore,
+            )
+        }
+
+        // Generation advanced: query ONLY rows whose GENERATION_MODIFIED > prevGeneration!
+        val deltaCandidates = discoverMediaStoreAudio(minGenerationExclusive = prevGeneration)
+            ?: return@withContext null
+        val liveMediaStoreUris = queryLiveMediaStoreAudioUris() ?: return@withContext null
+
+        val existingByUri = HashMap<String, Track>(existingTracks.size * 2)
+        val removedIds = LinkedHashSet<String>()
+        for (track in existingTracks) {
+            if (track.localUri.isNotBlank()) existingByUri[track.localUri] = track
+            if (
+                track.isAvailableLocally &&
+                track.localUri.startsWith("content://media/external/audio", ignoreCase = true) &&
+                track.localUri !in liveMediaStoreUris
+            ) {
+                removedIds.add(track.id)
+            }
+        }
+
+        val albumArtCache = ConcurrentHashMap<Long, String>()
+        val now = System.currentTimeMillis()
+        val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(4, 8)
+        val semaphore = Semaphore(workerCount)
+        val changedTracks = coroutineScope {
+            deltaCandidates.map { candidate ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val cached = existingByUri[candidate.localUri]
+                        val mtimeMatches = cached != null && (
+                            cached.fileModifiedAt == candidate.fileModifiedAt ||
+                                (cached.fileModifiedAt > 0L && candidate.fileModifiedAt > 0L &&
+                                    abs(cached.fileModifiedAt - candidate.fileModifiedAt) <= 2_000L)
+                            )
+                        if (
+                            cached != null &&
+                            cached.isAvailableLocally &&
+                            candidate.fileSize > 0L &&
+                            cached.fileSize == candidate.fileSize &&
+                            mtimeMatches &&
+                            cached.contentHash.isNotBlank()
+                        ) {
+                            null
+                        } else {
+                            runCatching { buildTrackFromCandidate(candidate, now, albumArtCache) }.getOrNull()
+                        }
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+
+        QuickDeltaResult(
+            changedTracks = changedTracks,
+            removedTrackIds = removedIds,
+            newToken = currentToken,
+            handledAllRoots = onlyMediaStore,
+        )
     }
 
     override suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<String> =
@@ -384,14 +540,20 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
                     throw IOException("Sync folder access was revoked — please select the folder again")
                 }
                 val existing = rootDoc.findFile(fileName) ?: return@runCatching null
-                appContext.contentResolver.openInputStream(existing.uri)?.use { it.readBytes() }
+                val stream = appContext.contentResolver.openInputStream(existing.uri)
+                    ?: throw IOException("Failed to open existing sync file '$fileName' for reading")
+                stream.use { it.readBytes() }
             } else {
                 val dir = File(folderUri)
                 if (!dir.exists() || !dir.isDirectory) {
                     throw IOException("Sync folder not found: ${dir.absolutePath}")
                 }
                 val file = File(dir, fileName)
-                if (file.exists() && file.isFile && file.length() > 0L) file.readBytes() else null
+                if (!file.exists()) return@runCatching null
+                if (!file.isFile || !file.canRead()) {
+                    throw IOException("Existing sync file is not readable: ${file.absolutePath}")
+                }
+                if (file.length() == 0L) null else file.readBytes()
             }
         }
     }
@@ -402,18 +564,37 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
         bytes: ByteArray,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            require(bytes.isNotEmpty()) { "Refusing to write empty sync archive" }
             if (folderUri.startsWith("content://", ignoreCase = true)) {
                 val rootDoc = DocumentFile.fromTreeUri(appContext, Uri.parse(folderUri))
                     ?: throw IOException("Sync folder is not accessible")
                 if (!rootDoc.exists() || !rootDoc.isDirectory || !rootDoc.canWrite()) {
                     throw IOException("Sync folder is not writable — please re-grant folder permission")
                 }
-                val target = rootDoc.findFile(fileName)
+                val existingTarget = rootDoc.findFile(fileName)
+                val backupBytes = existingTarget?.let { doc ->
+                    runCatching {
+                        appContext.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() }
+                    }.getOrNull()?.takeIf { it.isNotEmpty() }
+                }
+                val target = existingTarget
                     ?: rootDoc.createFile("application/octet-stream", fileName)
                     ?: throw IOException("Could not create $fileName inside sync folder")
-                openWritableOutputStream(target.uri, fileName).use { out ->
-                    out.write(bytes)
-                    out.flush()
+                try {
+                    openWritableOutputStream(target.uri, fileName).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                } catch (writeErr: Throwable) {
+                    if (backupBytes != null) {
+                        runCatching {
+                            openWritableOutputStream(target.uri, fileName).use { out ->
+                                out.write(backupBytes)
+                                out.flush()
+                            }
+                        }
+                    }
+                    throw writeErr
                 }
             } else {
                 val dir = File(folderUri)
@@ -421,14 +602,28 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
                     throw IOException("Cannot access sync folder: ${dir.absolutePath}")
                 }
                 val target = File(dir, fileName)
-                val tmp = File(dir, "$fileName.tmp")
-                tmp.writeBytes(bytes)
-                if (target.exists() && !target.delete()) {
-                    target.writeBytes(bytes)
-                    tmp.delete()
-                } else if (!tmp.renameTo(target)) {
-                    target.writeBytes(bytes)
-                    tmp.delete()
+                val tmp = File(dir, ".$fileName.${UUID.randomUUID()}.tmp")
+                try {
+                    tmp.outputStream().use { out ->
+                        out.write(bytes)
+                        out.fd.sync()
+                    }
+                    try {
+                        java.nio.file.Files.move(
+                            tmp.toPath(),
+                            target.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        )
+                    } catch (_: Throwable) {
+                        java.nio.file.Files.move(
+                            tmp.toPath(),
+                            target.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        )
+                    }
+                } finally {
+                    if (tmp.exists()) runCatching { tmp.delete() }
                 }
             }
             Unit
@@ -449,6 +644,9 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
             ?: return discoverSafTreeFallback(treeUriString)
 
         val results = ArrayList<ScanCandidate>()
+        // Pre-fetch MediaStore metadata once (~40ms) so first-time SAF folder scans avoid
+        // thousands of slow MediaMetadataRetriever Binder IPC calls when files are already indexed by Android.
+        val mediaStoreLookup = buildMediaStoreLookupByNameAndSize()
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -486,6 +684,11 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
                             val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                             val size = if (sizeCol >= 0 && !cursor.isNull(sizeCol)) cursor.getLong(sizeCol).coerceAtLeast(0L) else 0L
                             val mod = if (modCol >= 0 && !cursor.isNull(modCol)) cursor.getLong(modCol).coerceAtLeast(0L) else 0L
+                            val matchedMediaStoreMeta = if (size > 0L) {
+                                mediaStoreLookup[name.lowercase() to size]
+                            } else {
+                                null
+                            }
                             results.add(
                                 ScanCandidate(
                                     localUri = docUri.toString(),
@@ -495,6 +698,7 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
                                     fileModifiedAt = mod,
                                     directFile = null,
                                     contentUri = docUri,
+                                    fallbackMeta = matchedMediaStoreMeta,
                                 ),
                             )
                         }
@@ -578,7 +782,7 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
     }
 
     @Suppress("DEPRECATION")
-    private fun discoverMediaStoreAudio(): List<ScanCandidate>? {
+    private fun discoverMediaStoreAudio(minGenerationExclusive: Long? = null): List<ScanCandidate>? {
         val projection = buildList {
             add(MediaStore.Audio.Media._ID)
             add(MediaStore.Audio.Media.DISPLAY_NAME)
@@ -601,10 +805,15 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
             }
         }.toTypedArray()
 
-        val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val baseSelection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.IS_AUDIOBOOK} != 0 OR ${MediaStore.Audio.Media.IS_PODCAST} != 0)"
         } else {
             "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR LOWER(${MediaStore.Audio.Media.DISPLAY_NAME}) LIKE '%.m4b')"
+        }
+        val (selection, selectionArgs) = if (minGenerationExclusive != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            "$baseSelection AND ${MediaStore.Audio.Media.GENERATION_MODIFIED} > ?" to arrayOf(minGenerationExclusive.toString())
+        } else {
+            baseSelection to null
         }
         val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
         val results = mutableListOf<ScanCandidate>()
@@ -614,7 +823,7 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
                 projection,
                 selection,
-                null,
+                selectionArgs,
                 sortOrder,
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
@@ -722,6 +931,45 @@ class AndroidLibraryBridge(context: Context) : PlatformLibraryBridge {
         }.getOrDefault(false)
 
         return if (queried) results else null
+    }
+
+    private fun queryLiveMediaStoreAudioUris(): Set<String>? {
+        val selection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR ${MediaStore.Audio.Media.IS_AUDIOBOOK} != 0 OR ${MediaStore.Audio.Media.IS_PODCAST} != 0)"
+        } else {
+            "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR LOWER(${MediaStore.Audio.Media.DISPLAY_NAME}) LIKE '%.m4b')"
+        }
+        val uris = HashSet<String>(512)
+        val ok = runCatching {
+            appContext.contentResolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Audio.Media._ID),
+                selection,
+                null,
+                null,
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    uris.add(ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id).toString())
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+        return if (ok) uris else null
+    }
+
+    private fun buildMediaStoreLookupByNameAndSize(): Map<Pair<String, Long>, MediaStoreFallbackMeta> {
+        val candidates = runCatching { discoverMediaStoreAudio() }.getOrNull().orEmpty()
+        if (candidates.isEmpty()) return emptyMap()
+        val map = HashMap<Pair<String, Long>, MediaStoreFallbackMeta>(candidates.size * 2)
+        for (c in candidates) {
+            val meta = c.fallbackMeta ?: continue
+            if (c.fileSize > 0L && meta.title.isNotBlank() && meta.durationMs > 0L) {
+                map.putIfAbsent(c.fileName.lowercase() to c.fileSize, meta)
+            }
+        }
+        return map
     }
 
     // ---- Tag Reading, Hashing & Track Construction ----

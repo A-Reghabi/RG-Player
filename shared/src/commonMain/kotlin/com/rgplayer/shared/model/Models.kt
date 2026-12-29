@@ -126,6 +126,7 @@ data class FolderGroup(
 data class QueueState(
     val currentTrack: Track? = null,
     val context: PlaybackContext? = null,
+    val isCurrentTrackFromUserQueue: Boolean = false,
     val userQueue: List<Track> = emptyList(),
     val contextUpcoming: List<Track> = emptyList(),
     val history: List<Track> = emptyList(),
@@ -140,6 +141,7 @@ data class PlaybackState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val volume: Float = 1.0f,
+    val playbackSpeed: Float = 1.0f,
     val isBuffering: Boolean = false,
     val errorMessage: String? = null,
 )
@@ -231,6 +233,49 @@ data class ScanProgress(
 enum class AccentTheme(val label: String, val subtitle: String) {
     RG_BLUE("RG Blue", "Electric Azure (#1D9BF0)"),
     EMERALD_GREEN("Emerald Green", "Classic Green (#1ED760)"),
+}
+
+@Serializable
+enum class ContextResumeBehavior(val label: String, val subtitle: String) {
+    ASK("Ask every time", "Ask whether to resume from the last position or skip"),
+    AUTO_RESUME("Always resume", "Automatically continue from the last track and timestamp"),
+    OFF("Do nothing", "Open playlists and folders normally without resuming"),
+}
+
+@Serializable
+data class ContextResumePoint(
+    val contextKey: String,
+    val contextType: PlaybackContextType,
+    val contextId: String,
+    val trackId: String,
+    val trackContentHash: String = "",
+    val trackRelativePath: String = "",
+    val trackFileName: String = "",
+    val trackTitle: String = "",
+    val positionMs: Long = 0L,
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deletedAt: Long? = null,
+)
+
+data class PendingResumePrompt(
+    val contextKey: String,
+    val contextType: PlaybackContextType,
+    val contextId: String,
+    val contextTitle: String,
+    val track: Track,
+    val positionMs: Long,
+)
+
+@Serializable
+data class UserProfile(
+    val displayName: String = "",
+    val bio: String = "",
+    val avatarPath: String? = null,
+    val avatarBase64: String? = null,
+    val updatedAt: Long = 0L,
+) {
+    val isCustomized: Boolean
+        get() = displayName.isNotBlank() || bio.isNotBlank() || !avatarPath.isNullOrBlank() || !avatarBase64.isNullOrBlank()
 }
 
 enum class BatchMetadataAction {

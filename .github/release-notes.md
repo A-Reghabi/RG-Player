@@ -1,9 +1,24 @@
 ## What's Changed
 
-- feat(audio): add M4B audiobook format support across Android, Windows, and macOS
-  - scan `.m4b`, `.aac`, `.mka`, and `.webm` in SAF, folder, and MediaStore roots
-  - query Android MediaStore `IS_AUDIOBOOK` and `IS_PODCAST` so M4B files are indexed
-  - set explicit `audio/mp4` MIME hint and CBR seeking on Media3 ExoPlayer for M4B
-  - add macOS `afconvert`/`afinfo` and desktop `ffprobe` fallbacks for M4B playback
-  - fall back to `MediaMetadataRetriever` when JAudioTagger cannot parse M4B atoms
-- feat(tags): strip `.m4b` extension and watermarks in metadata lookup and sanitizer
+- feat(scanner): add live OS watchers and zero-write delta scanning on Android and Desktop
+  - watch Desktop music folders via Java NIO `WatchService` and index only newly added or edited files
+  - observe Android `MediaStore` via `ContentObserver` and query `GENERATION_MODIFIED > lastGen` deltas on Android 11+
+  - pre-fetch `MediaStore` metadata during initial SAF folder scans to avoid per-file `MediaMetadataRetriever` IPC overhead
+  - skip SQLite writes completely for unchanged cached tracks during incremental rescans
+- feat(playback): add pitch-preserving variable speed (`0.5x–2.5x`) on Android and Desktop
+  - use Media3 `PlaybackParameters(speed, 1.0f)` on Android
+  - add pure-Kotlin WSOLA time-stretcher with EOF flush and smooth `1.0x` return on Desktop
+- feat(resume): add per-playlist and per-folder resume playback with 3 modes (`Ask`, `Always`, `Off`)
+  - persist resume points with LWW tombstones and atomic transactions so completed or cleared items never resurrect across sync
+  - guard resume checkpoints against user-queued and Smart Radio autoplay tracks
+- feat(profile): add editable User Profile (name, bio, avatar) with opt-in Sync toggles
+  - remove redundant Drive status dot on Android top-left avatar
+  - document synced profile and resume data in privacy policy and Sync Settings
+- feat(android): show album artwork in lock-screen and media notification without delaying playback start
+- perf(android): switch Settings screen to `LazyColumn` and precompute watermarked track counts
+- fix(sync): harden Sync Folder atomic writes, debounced auto-sync, and cross-device hash relinking
+  - align `AudioFileHasher.hashStream` with `hashFile` for files over 384 KB and short-read streams
+  - prevent unrelated files with matching relative paths from merging when content hashes differ
+  - make `DesktopSqlDatabase.transaction` re-entrant with SQLite `SAVEPOINT`
+  - add index on `tracks(previous_content_hash)` and deduplicate tracks on rescan
+- fix(desktop): fix jFLAC 100% software-volume silence, cache macOS `afconvert` WAV, and document Windows FFmpeg requirement (`winget install Gyan.FFmpeg`) for `.m4b`/`.m4a`

@@ -89,6 +89,10 @@ fun main() = application {
         }
     }
 
+    LaunchedEffect(store) {
+        store.syncLibraryDeltaIfNeeded(force = true)
+    }
+
     var suppressPlaybackShortcuts by remember { mutableStateOf(false) }
 
     val windowState = rememberWindowState(

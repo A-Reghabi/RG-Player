@@ -3,6 +3,7 @@ package com.rgplayer.desktop.library
 import com.rgplayer.shared.library.ArtworkCache
 import com.rgplayer.shared.library.AudioFileHasher
 import com.rgplayer.shared.library.AudioTagEditor
+import com.rgplayer.shared.library.LibraryDeltaEvent
 import com.rgplayer.shared.library.PlatformLibraryBridge
 import com.rgplayer.shared.model.MetadataPatch
 import com.rgplayer.shared.model.ScanProgress
@@ -23,7 +24,18 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URI
+import java.nio.file.ClosedWatchServiceException
+import java.nio.file.FileSystems
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.StandardWatchEventKinds
+import java.nio.file.WatchKey
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.sound.sampled.AudioFormat
@@ -119,11 +131,11 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
         val scannedCounter = AtomicInteger(0)
         val lastProgressEmitMs = AtomicLong(0L)
 
-        suspend fun recordTrack(track: Track) {
+        suspend fun recordTrack(track: Track, isUnchangedCacheHit: Boolean) {
             var toFlush: List<Track>? = null
             batchMutex.withLock {
                 allTracks.add(track)
-                if (onBatchScanned != null) {
+                if (onBatchScanned != null && !isUnchangedCacheHit) {
                     pendingBatch.add(track)
                     if (pendingBatch.size >= BATCH_SIZE) {
                         toFlush = ArrayList(pendingBatch)
@@ -147,6 +159,15 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
                         val fileMod = file.lastModified()
 
                         val cached = existingByUri[absPath] ?: existingByRelPath[relativePath.lowercase()]
+                        val isUnchanged = cached != null &&
+                            cached.isAvailableLocally &&
+                            cached.localUri == absPath &&
+                            cached.relativePath == relativePath &&
+                            fileSize > 0L &&
+                            cached.fileSize == fileSize &&
+                            cached.fileModifiedAt == fileMod &&
+                            cached.contentHash.isNotBlank()
+
                         val track = if (
                             cached != null &&
                             fileSize > 0L &&
@@ -161,50 +182,11 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
                                 isAvailableLocally = true,
                             )
                         } else {
-                            runCatching {
-                                val contentHash = AudioFileHasher.hashFile(file)
-                                val rawTags = AudioTagEditor.readTags(file)
-                                val resolvedDurationMs = if (rawTags.durationMs > 0L) {
-                                    rawTags.durationMs
-                                } else {
-                                    probeDurationWithFfprobe(file)
-                                }
-                                val tags = rawTags.copy(durationMs = resolvedDurationMs)
-                                val artworkPath = tags.artworkBytes
-                                    ?.takeIf { it.isNotEmpty() }
-                                    ?.let { bytes ->
-                                        ArtworkCache.saveArtworkBytes(artworkCacheDir, bytes, tags.artworkMimeType)
-                                    }
-                                val timestamp = System.currentTimeMillis()
-                                Track(
-                                    id = UUID.randomUUID().toString(),
-                                    contentHash = contentHash,
-                                    relativePath = relativePath,
-                                    localUri = absPath,
-                                    fileName = file.name,
-                                    fileSize = fileSize,
-                                    fileModifiedAt = fileMod,
-                                    title = tags.title,
-                                    artist = tags.artist,
-                                    album = tags.album,
-                                    albumArtist = tags.albumArtist,
-                                    year = tags.year,
-                                    genre = tags.genre,
-                                    trackNumber = tags.trackNumber,
-                                    durationMs = tags.durationMs,
-                                    artworkPath = artworkPath,
-                                    addedAt = timestamp,
-                                    updatedAt = timestamp,
-                                    isAvailableLocally = true,
-                                    metadataVerified = false,
-                                    bpm = tags.bpm,
-                                    musicalKey = tags.musicalKey,
-                                )
-                            }.getOrNull()
+                            runCatching { buildTrackFromFile(rootDir, file, relativePath, fileSize, fileMod) }.getOrNull()
                         }
 
                         if (track != null) {
-                            recordTrack(track)
+                            recordTrack(track, isUnchangedCacheHit = isUnchanged)
                         }
 
                         val done = scannedCounter.incrementAndGet()
@@ -247,6 +229,229 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
         allTracks
     }
 
+    override fun startLibraryWatcher(
+        roots: List<String>,
+        onDelta: (LibraryDeltaEvent) -> Unit,
+    ): () -> Unit {
+        val rootDirs = roots
+            .map(::resolveFile)
+            .filter { it.exists() && it.isDirectory && it.canRead() }
+        if (rootDirs.isEmpty()) return { }
+
+        val watchService = runCatching { FileSystems.getDefault().newWatchService() }.getOrNull() ?: return { }
+        val keyToDir = ConcurrentHashMap<WatchKey, Path>()
+        val stopped = AtomicBoolean(false)
+
+        fun registerDir(dir: Path) {
+            val file = dir.toFile()
+            if (file.isHidden || file.name.startsWith(".")) return
+            runCatching {
+                val key = dir.register(
+                    watchService,
+                    StandardWatchEventKinds.ENTRY_CREATE,
+                    StandardWatchEventKinds.ENTRY_MODIFY,
+                    StandardWatchEventKinds.ENTRY_DELETE,
+                )
+                keyToDir[key] = dir
+            }
+        }
+
+        fun registerTree(start: Path) {
+            runCatching {
+                Files.walkFileTree(
+                    start,
+                    object : SimpleFileVisitor<Path>() {
+                        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                            val name = dir.fileName?.toString().orEmpty()
+                            if (dir != start && (name.startsWith(".") || dir.toFile().isHidden)) {
+                                return FileVisitResult.SKIP_SUBTREE
+                            }
+                            registerDir(dir)
+                            return FileVisitResult.CONTINUE
+                        }
+                    },
+                )
+            }
+        }
+
+        rootDirs.forEach { registerTree(it.toPath()) }
+
+        val worker = Thread({
+            while (!stopped.get()) {
+                val key = try {
+                    watchService.take()
+                } catch (_: ClosedWatchServiceException) {
+                    break
+                } catch (_: InterruptedException) {
+                    break
+                } catch (_: Throwable) {
+                    break
+                }
+
+                val dir = keyToDir[key]
+                if (dir == null) {
+                    key.reset()
+                    continue
+                }
+
+                val changedFiles = LinkedHashSet<String>()
+                var needsFullDiff = false
+
+                for (event in key.pollEvents()) {
+                    val kind = event.kind()
+                    if (kind == StandardWatchEventKinds.OVERFLOW) {
+                        needsFullDiff = true
+                        continue
+                    }
+                    val relName = (event.context() as? Path) ?: continue
+                    val child = dir.resolve(relName)
+                    val fileName = child.fileName?.toString().orEmpty()
+                    if (fileName.startsWith(".")) continue
+
+                    when (kind) {
+                        StandardWatchEventKinds.ENTRY_CREATE -> {
+                            if (Files.isDirectory(child)) {
+                                registerTree(child)
+                                needsFullDiff = true
+                            } else if (AudioTagEditor.isSupportedAudioFile(fileName)) {
+                                changedFiles.add(child.toAbsolutePath().toString())
+                            }
+                        }
+                        StandardWatchEventKinds.ENTRY_MODIFY -> {
+                            if (!Files.isDirectory(child) && AudioTagEditor.isSupportedAudioFile(fileName)) {
+                                changedFiles.add(child.toAbsolutePath().toString())
+                            }
+                        }
+                        StandardWatchEventKinds.ENTRY_DELETE -> {
+                            // Could be a deleted audio file or a deleted/renamed album folder
+                            if (AudioTagEditor.isSupportedAudioFile(fileName) || !fileName.contains('.')) {
+                                needsFullDiff = true
+                            }
+                        }
+                    }
+                }
+
+                if (!key.reset()) {
+                    keyToDir.remove(key)
+                    needsFullDiff = true
+                }
+
+                if (needsFullDiff || changedFiles.isNotEmpty()) {
+                    runCatching {
+                        onDelta(
+                            LibraryDeltaEvent(
+                                changedPaths = changedFiles,
+                                requiresFullDiff = needsFullDiff,
+                            ),
+                        )
+                    }
+                }
+            }
+        }, "rgplayer-fs-watcher").apply {
+            isDaemon = true
+            start()
+        }
+
+        return {
+            if (stopped.compareAndSet(false, true)) {
+                runCatching { watchService.close() }
+                runCatching { worker.interrupt() }
+            }
+        }
+    }
+
+    override suspend fun scanDeltaFiles(
+        filePaths: Set<String>,
+        roots: List<String>,
+        existingTracks: List<Track>,
+    ): List<Track> = withContext(Dispatchers.IO) {
+        if (filePaths.isEmpty()) return@withContext emptyList()
+        val rootDirs = roots.map(::resolveFile).filter { it.exists() && it.isDirectory }
+        val existingByUri = existingTracks.associateBy { it.localUri }
+        val results = ArrayList<Track>(filePaths.size)
+
+        for (rawPath in filePaths) {
+            currentCoroutineContext().ensureActive()
+            val file = resolveFile(rawPath)
+            if (!file.exists() || !file.isFile || !file.canRead()) continue
+            if (!AudioTagEditor.isSupportedAudioFile(file.name)) continue
+            val fileSize = file.length()
+            if (fileSize <= 0L) continue
+            val fileMod = file.lastModified()
+            val absPath = file.absolutePath
+
+            val existing = existingByUri[absPath]
+            if (
+                existing != null &&
+                existing.isAvailableLocally &&
+                existing.fileSize == fileSize &&
+                existing.fileModifiedAt == fileMod &&
+                existing.contentHash.isNotBlank()
+            ) {
+                continue
+            }
+
+            val canonicalAbs = runCatching { file.canonicalPath }.getOrDefault(absPath)
+            val matchedRoot = rootDirs.firstOrNull { root ->
+                val rootCanon = runCatching { root.canonicalPath }.getOrDefault(root.absolutePath)
+                canonicalAbs.startsWith(rootCanon, ignoreCase = true)
+            } ?: file.parentFile ?: file
+
+            val relativePath = normalizeRelativePath(matchedRoot, file)
+            runCatching { buildTrackFromFile(matchedRoot, file, relativePath, fileSize, fileMod) }
+                .getOrNull()
+                ?.let(results::add)
+        }
+        results
+    }
+
+    private fun buildTrackFromFile(
+        rootDir: File,
+        file: File,
+        relativePath: String,
+        fileSize: Long,
+        fileMod: Long,
+    ): Track {
+        val contentHash = AudioFileHasher.hashFile(file)
+        val rawTags = AudioTagEditor.readTags(file)
+        val resolvedDurationMs = if (rawTags.durationMs > 0L) {
+            rawTags.durationMs
+        } else {
+            probeDurationWithFfprobe(file)
+        }
+        val tags = rawTags.copy(durationMs = resolvedDurationMs)
+        val artworkPath = tags.artworkBytes
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { bytes ->
+                ArtworkCache.saveArtworkBytes(artworkCacheDir, bytes, tags.artworkMimeType)
+            }
+        val timestamp = System.currentTimeMillis()
+        return Track(
+            id = UUID.randomUUID().toString(),
+            contentHash = contentHash,
+            relativePath = relativePath.ifBlank { normalizeRelativePath(rootDir, file) },
+            localUri = file.absolutePath,
+            fileName = file.name,
+            fileSize = fileSize,
+            fileModifiedAt = fileMod,
+            title = tags.title,
+            artist = tags.artist,
+            album = tags.album,
+            albumArtist = tags.albumArtist,
+            year = tags.year,
+            genre = tags.genre,
+            trackNumber = tags.trackNumber,
+            durationMs = tags.durationMs,
+            artworkPath = artworkPath,
+            addedAt = timestamp,
+            updatedAt = timestamp,
+            isAvailableLocally = true,
+            metadataVerified = false,
+            bpm = tags.bpm,
+            musicalKey = tags.musicalKey,
+        )
+    }
+
     override suspend fun writeTagsToLocalFile(
         track: Track,
         patch: MetadataPatch,
@@ -267,7 +472,11 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
                 throw java.io.IOException("Sync folder is not accessible: ${dir.absolutePath}")
             }
             val file = File(dir, fileName)
-            if (file.exists() && file.isFile && file.length() > 0L) file.readBytes() else null
+            if (!file.exists()) return@runCatching null
+            if (!file.isFile || !file.canRead()) {
+                throw java.io.IOException("Existing sync file is not readable: ${file.absolutePath}")
+            }
+            if (file.length() == 0L) null else file.readBytes()
         }
     }
 
@@ -277,20 +486,34 @@ class DesktopLibraryBridge : PlatformLibraryBridge {
         bytes: ByteArray,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            require(bytes.isNotEmpty()) { "Refusing to write empty sync archive" }
             val dir = resolveFile(folderUri)
             if (!dir.exists() && !dir.mkdirs()) {
                 throw java.io.IOException("Cannot access or create sync folder: ${dir.absolutePath}")
             }
             val target = File(dir, fileName)
-            val tmp = File(dir, "$fileName.tmp")
-            tmp.writeBytes(bytes)
-            if (target.exists() && !target.delete()) {
-                // Fallback direct overwrite when cloud sync client holds a brief handle
-                target.writeBytes(bytes)
-                tmp.delete()
-            } else if (!tmp.renameTo(target)) {
-                target.writeBytes(bytes)
-                tmp.delete()
+            val tmp = File(dir, ".$fileName.${UUID.randomUUID()}.tmp")
+            try {
+                tmp.outputStream().use { out ->
+                    out.write(bytes)
+                    out.fd.sync()
+                }
+                try {
+                    java.nio.file.Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: Throwable) {
+                    java.nio.file.Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
             }
             Unit
         }

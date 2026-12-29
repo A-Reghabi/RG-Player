@@ -4,12 +4,15 @@ import com.rgplayer.shared.db.RgPlayerRepository
 import com.rgplayer.shared.db.RgPlayerSchema
 import com.rgplayer.shared.db.SqlDatabase
 import com.rgplayer.shared.library.ArtworkCache
+import com.rgplayer.shared.model.ContextResumePoint
 import com.rgplayer.shared.model.LyricsRecord
+import com.rgplayer.shared.model.PlaybackContextType
 import com.rgplayer.shared.model.Playlist
 import com.rgplayer.shared.model.PlaylistSortOrder
 import com.rgplayer.shared.model.SortDirection
 import com.rgplayer.shared.model.SyncStatus
 import com.rgplayer.shared.model.Track
+import com.rgplayer.shared.model.UserProfile
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -55,6 +58,30 @@ data class SyncSnapshot(
     val playlists: List<PortablePlaylist> = emptyList(),
     val playlistTracks: List<PortablePlaylistTrack> = emptyList(),
     val lyrics: List<PortableLyrics> = emptyList(),
+    val userProfile: PortableUserProfile? = null,
+    val resumePoints: List<PortableResumePoint> = emptyList(),
+)
+
+@Serializable
+data class PortableUserProfile(
+    val displayName: String = "",
+    val bio: String = "",
+    val avatarBase64: String? = null,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+data class PortableResumePoint(
+    val contextKey: String,
+    val contextType: PlaybackContextType,
+    val contextId: String,
+    val trackContentHash: String = "",
+    val trackRelativePath: String = "",
+    val trackFileName: String = "",
+    val trackTitle: String = "",
+    val positionMs: Long = 0L,
+    val updatedAt: Long = 0L,
+    val deletedAt: Long? = null,
 )
 
 @Serializable
@@ -236,6 +263,50 @@ object LocalBackupManager {
             )
         }
 
+        val syncProfileEnabled = repo.getSyncValue("sync_include_profile") != "0"
+        val localProfile = repo.getUserProfile()
+        val portableProfile = if (syncProfileEnabled && (localProfile.isCustomized || localProfile.updatedAt > 0L)) {
+            val avatarB64 = localProfile.avatarBase64?.takeIf { it.isNotBlank() }
+                ?: localProfile.avatarPath?.let { path ->
+                    runCatching {
+                        val f = File(path)
+                        if (f.exists() && f.isFile && f.length() in 1L..600_000L) {
+                            Base64.getEncoder().encodeToString(f.readBytes())
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
+                }
+            PortableUserProfile(
+                displayName = localProfile.displayName,
+                bio = localProfile.bio,
+                avatarBase64 = avatarB64,
+                updatedAt = localProfile.updatedAt,
+            )
+        } else {
+            null
+        }
+
+        val syncResumeEnabled = repo.getSyncValue("sync_include_resume_points") != "0"
+        val portableResumePoints = if (syncResumeEnabled) {
+            repo.getAllContextResumePoints(includeDeleted = true).map { rp ->
+                PortableResumePoint(
+                    contextKey = rp.contextKey,
+                    contextType = rp.contextType,
+                    contextId = rp.contextId,
+                    trackContentHash = rp.trackContentHash,
+                    trackRelativePath = rp.trackRelativePath,
+                    trackFileName = rp.trackFileName,
+                    trackTitle = rp.trackTitle,
+                    positionMs = rp.positionMs,
+                    updatedAt = rp.updatedAt,
+                    deletedAt = rp.deletedAt,
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         return SyncSnapshot(
             schemaVersion = RgPlayerSchema.SCHEMA_VERSION,
             exportedAt = System.currentTimeMillis(),
@@ -244,6 +315,8 @@ object LocalBackupManager {
             playlists = portablePlaylists,
             playlistTracks = portablePlaylistTracks,
             lyrics = portableLyrics,
+            userProfile = portableProfile,
+            resumePoints = portableResumePoints,
         )
     }
 
@@ -372,10 +445,20 @@ object LocalBackupManager {
                     ?.takeIf { it.exists() }
                     ?.absolutePath
 
+                // Content-first identity matching: NEVER merge two distinct files that happen to share
+                // a relativePath or UUID when both have non-blank, incompatible contentHashes!
+                fun hashesCompatible(local: Track, rem: PortableTrack): Boolean {
+                    if (rem.contentHash.isBlank() || local.contentHash.isBlank()) return true
+                    return local.contentHash == rem.contentHash ||
+                        local.previousContentHash == rem.contentHash ||
+                        (rem.previousContentHash != null &&
+                            (local.contentHash == rem.previousContentHash || local.previousContentHash == rem.previousContentHash))
+                }
+
                 val existing = existingByHash[remote.contentHash]
                     ?: remote.previousContentHash?.let { existingByHash[it] }
-                    ?: existingByRelPath[remote.relativePath]
-                    ?: existingById[remote.id]
+                    ?: existingByRelPath[remote.relativePath]?.takeIf { hashesCompatible(it, remote) }
+                    ?: existingById[remote.id]?.takeIf { hashesCompatible(it, remote) }
 
                 if (existing != null) {
                     // Only overwrite metadata on unlinked placeholder rows; when the audio file exists locally,
@@ -418,7 +501,7 @@ object LocalBackupManager {
                     remote.previousContentHash?.takeIf { it.isNotBlank() }?.let {
                         hashToLocalTrackId[it] = merged.id
                     }
-                    if (remote.relativePath.isNotBlank()) {
+                    if (remote.relativePath.isNotBlank() && hashesCompatible(merged, remote)) {
                         relPathToLocalTrackId[remote.relativePath] = merged.id
                     }
                     tracksMerged++
@@ -455,8 +538,8 @@ object LocalBackupManager {
                         hashToLocalTrackId[placeholder.contentHash] = placeholder.id
                     }
                     if (placeholder.relativePath.isNotBlank()) {
-                        existingByRelPath[placeholder.relativePath] = placeholder
-                        relPathToLocalTrackId[placeholder.relativePath] = placeholder.id
+                        existingByRelPath.putIfAbsent(placeholder.relativePath, placeholder)
+                        relPathToLocalTrackId.putIfAbsent(placeholder.relativePath, placeholder.id)
                     }
                     tracksMerged++
                     tracksCreatedAsPlaceholder++
@@ -614,11 +697,14 @@ object LocalBackupManager {
                     val resolvedOrdered = mutableListOf<Pair<String, Long>>()
                     val seenResolved = hashSetOf<String>()
                     for (entry in remoteEntries) {
-                        val localTrackId = hashToLocalTrackId[entry.trackContentHash]
-                            ?: relPathToLocalTrackId[entry.trackRelativePath]
-                            ?: repo.findTrackByContentHash(entry.trackContentHash)?.id
-                            ?: entry.trackRelativePath.takeIf { it.isNotBlank() }?.let { repo.findTrackByRelativePath(it)?.id }
-                            ?: continue
+                        val localTrackId = resolveSyncTrackId(
+                            repo = repo,
+                            contentHash = entry.trackContentHash,
+                            relativePath = entry.trackRelativePath,
+                            hashToLocalTrackId = hashToLocalTrackId,
+                            relPathToLocalTrackId = relPathToLocalTrackId,
+                            existingById = existingById,
+                        ) ?: continue
                         if (seenResolved.add(localTrackId)) {
                             resolvedOrdered += localTrackId to entry.addedAt
                         }
@@ -643,11 +729,14 @@ object LocalBackupManager {
                     val preserveRemotePositions = existingTrackIds.isEmpty()
 
                     for (entry in remoteEntries) {
-                        val localTrackId = hashToLocalTrackId[entry.trackContentHash]
-                            ?: relPathToLocalTrackId[entry.trackRelativePath]
-                            ?: repo.findTrackByContentHash(entry.trackContentHash)?.id
-                            ?: entry.trackRelativePath.takeIf { it.isNotBlank() }?.let { repo.findTrackByRelativePath(it)?.id }
-                            ?: continue
+                        val localTrackId = resolveSyncTrackId(
+                            repo = repo,
+                            contentHash = entry.trackContentHash,
+                            relativePath = entry.trackRelativePath,
+                            hashToLocalTrackId = hashToLocalTrackId,
+                            relPathToLocalTrackId = relPathToLocalTrackId,
+                            existingById = existingById,
+                        ) ?: continue
 
                         if (existingTrackIds.add(localTrackId)) {
                             val pos = if (preserveRemotePositions) entry.position else nextAppendPos++
@@ -688,6 +777,77 @@ object LocalBackupManager {
                     lyricsMerged++
                 }
             }
+
+            // 5. Merge User Profile (Last-Write-Wins by updatedAt; respects local sync opt-out)
+            val allowProfileSync = repo.getSyncValue("sync_include_profile") != "0"
+            if (allowProfileSync) {
+                snapshot.userProfile?.let { remoteProfile ->
+                    val localProfile = repo.getUserProfile()
+                    if (remoteProfile.updatedAt > localProfile.updatedAt) {
+                        val savedAvatarPath = remoteProfile.avatarBase64
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { b64 ->
+                                runCatching {
+                                    val bytes = Base64.getDecoder().decode(b64)
+                                    ArtworkCache.saveArtworkBytes(artworkCacheDir, bytes, "image/jpeg")
+                                }.getOrNull()
+                            }
+                        repo.saveUserProfile(
+                            UserProfile(
+                                displayName = remoteProfile.displayName,
+                                bio = remoteProfile.bio,
+                                avatarPath = savedAvatarPath,
+                                avatarBase64 = remoteProfile.avatarBase64,
+                                updatedAt = remoteProfile.updatedAt,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            // 6. Merge Per-Playlist & Per-Folder Resume Points (LWW with tombstones + content-hash safe relinking)
+            val allowResumeSync = repo.getSyncValue("sync_include_resume_points") != "0"
+            if (allowResumeSync) {
+                for (remoteResume in snapshot.resumePoints) {
+                    val localResume = repo.getContextResumePointRaw(remoteResume.contextKey)
+                    if (localResume == null || remoteResume.updatedAt > localResume.updatedAt) {
+                        if (remoteResume.deletedAt != null) {
+                            repo.clearContextResumePoint(
+                                contextKey = remoteResume.contextKey,
+                                contextType = remoteResume.contextType,
+                                contextId = remoteResume.contextId,
+                                clearedAt = remoteResume.updatedAt,
+                            )
+                        } else {
+                            val resolvedTrackId = resolveSyncTrackId(
+                                repo = repo,
+                                contentHash = remoteResume.trackContentHash,
+                                relativePath = remoteResume.trackRelativePath,
+                                hashToLocalTrackId = hashToLocalTrackId,
+                                relPathToLocalTrackId = relPathToLocalTrackId,
+                                existingById = existingById,
+                            ) ?: ""
+                            if (resolvedTrackId.isNotBlank() || remoteResume.trackContentHash.isNotBlank()) {
+                                repo.saveContextResumePoint(
+                                    ContextResumePoint(
+                                        contextKey = remoteResume.contextKey,
+                                        contextType = remoteResume.contextType,
+                                        contextId = remoteResume.contextId,
+                                        trackId = resolvedTrackId,
+                                        trackContentHash = remoteResume.trackContentHash,
+                                        trackRelativePath = remoteResume.trackRelativePath,
+                                        trackFileName = remoteResume.trackFileName,
+                                        trackTitle = remoteResume.trackTitle,
+                                        positionMs = remoteResume.positionMs,
+                                        updatedAt = remoteResume.updatedAt,
+                                        deletedAt = null,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         return SyncMergeReport(
@@ -700,6 +860,33 @@ object LocalBackupManager {
             artworkRestored = artworkRestored,
             sourceDevice = snapshot.deviceName,
         )
+    }
+
+    private fun resolveSyncTrackId(
+        repo: RgPlayerRepository,
+        contentHash: String,
+        relativePath: String,
+        hashToLocalTrackId: Map<String, String>,
+        relPathToLocalTrackId: Map<String, String>,
+        existingById: Map<String, Track>,
+    ): String? {
+        if (contentHash.isNotBlank()) {
+            hashToLocalTrackId[contentHash]?.let { return it }
+            repo.findTrackByContentHash(contentHash)?.let { return it.id }
+            // Never attach a different local file solely because its relativePath matches!
+            val byPathId = relPathToLocalTrackId[relativePath]
+            if (byPathId != null) {
+                val candidate = existingById[byPathId] ?: repo.getTrackById(byPathId)
+                if (candidate != null && (candidate.contentHash.isBlank() || candidate.contentHash == contentHash || candidate.previousContentHash == contentHash)) {
+                    return candidate.id
+                }
+            }
+            return null
+        }
+        if (relativePath.isNotBlank()) {
+            return relPathToLocalTrackId[relativePath] ?: repo.findTrackByRelativePath(relativePath)?.id
+        }
+        return null
     }
 
     private fun importZipArchive(

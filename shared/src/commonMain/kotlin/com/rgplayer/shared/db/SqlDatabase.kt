@@ -17,7 +17,7 @@ interface SqlDatabase {
 }
 
 object RgPlayerSchema {
-    const val SCHEMA_VERSION = 4
+    const val SCHEMA_VERSION = 5
 
     val CREATE_STATEMENTS = listOf(
         """
@@ -114,6 +114,21 @@ object RgPlayerSchema {
             value TEXT NOT NULL
         );
         """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS context_resume_points (
+            context_key TEXT PRIMARY KEY NOT NULL,
+            context_type TEXT NOT NULL,
+            context_id TEXT NOT NULL,
+            track_id TEXT NOT NULL,
+            track_content_hash TEXT NOT NULL DEFAULT '',
+            track_relative_path TEXT NOT NULL DEFAULT '',
+            track_file_name TEXT NOT NULL DEFAULT '',
+            track_title TEXT NOT NULL DEFAULT '',
+            position_ms INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL,
+            deleted_at INTEGER
+        );
+        """.trimIndent(),
     )
 
     private val V2_MIGRATION_COLUMNS = listOf(
@@ -139,9 +154,14 @@ object RgPlayerSchema {
                     db.execute(alterStmt)
                 }
             }
+            db.execute("CREATE INDEX IF NOT EXISTS idx_tracks_previous_content_hash ON tracks(previous_content_hash);")
             val playlistCols = db.query("PRAGMA table_info(playlists)") { it.getString("name") ?: "" }.toSet()
             if ("cover_data" !in playlistCols) {
                 db.execute("ALTER TABLE playlists ADD COLUMN cover_data TEXT")
+            }
+            val resumeCols = db.query("PRAGMA table_info(context_resume_points)") { it.getString("name") ?: "" }.toSet()
+            if ("deleted_at" !in resumeCols) {
+                db.execute("ALTER TABLE context_resume_points ADD COLUMN deleted_at INTEGER")
             }
             db.execute(
                 "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",

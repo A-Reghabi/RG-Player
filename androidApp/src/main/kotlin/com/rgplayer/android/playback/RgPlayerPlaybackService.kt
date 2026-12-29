@@ -10,11 +10,14 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -54,6 +57,7 @@ class RgPlayerPlaybackService : MediaSessionService() {
             .build()
 
         val sessionPlayer = QueueForwardingPlayer(exoPlayer)
+        activeSessionPlayer = sessionPlayer
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_MAIN
@@ -69,6 +73,7 @@ class RgPlayerPlaybackService : MediaSessionService() {
 
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivityPendingIntent)
+            .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(this)))
             .build()
     }
 
@@ -109,6 +114,8 @@ class RgPlayerPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        activeSessionPlayer = null
+        artworkOverlay = null
         mediaSession?.let { session ->
             session.player.release()
             session.release()
@@ -119,6 +126,37 @@ class RgPlayerPlaybackService : MediaSessionService() {
 
     @UnstableApi
     private class QueueForwardingPlayer(player: Player) : ForwardingPlayer(player) {
+        private val extraListeners = java.util.concurrent.CopyOnWriteArraySet<Player.Listener>()
+
+        override fun addListener(listener: Player.Listener) {
+            extraListeners.add(listener)
+            super.addListener(listener)
+        }
+
+        override fun removeListener(listener: Player.Listener) {
+            extraListeners.remove(listener)
+            super.removeListener(listener)
+        }
+
+        override fun getMediaMetadata(): MediaMetadata {
+            val base = super.getMediaMetadata()
+            val curId = currentMediaItem?.mediaId
+            val overlay = artworkOverlay
+            if (curId != null && overlay != null && overlay.first == curId && base.artworkData == null) {
+                return base.buildUpon()
+                    .setArtworkData(overlay.second, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                    .build()
+            }
+            return base
+        }
+
+        fun notifyArtworkOverlayUpdated() {
+            val updated = mediaMetadata
+            for (l in extraListeners) {
+                runCatching { l.onMediaMetadataChanged(updated) }
+            }
+        }
+
         override fun getAvailableCommands(): Player.Commands {
             return super.getAvailableCommands()
                 .buildUpon()
@@ -177,5 +215,17 @@ class RgPlayerPlaybackService : MediaSessionService() {
 
         @Volatile
         var onPreviousRequested: (() -> Unit)? = null
+
+        @Volatile
+        private var artworkOverlay: Pair<String, ByteArray>? = null
+
+        @Volatile
+        private var activeSessionPlayer: QueueForwardingPlayer? = null
+
+        @OptIn(UnstableApi::class)
+        fun updateActiveArtwork(mediaId: String, artworkBytes: ByteArray) {
+            artworkOverlay = mediaId to artworkBytes
+            activeSessionPlayer?.notifyArtworkOverlayUpdated()
+        }
     }
 }

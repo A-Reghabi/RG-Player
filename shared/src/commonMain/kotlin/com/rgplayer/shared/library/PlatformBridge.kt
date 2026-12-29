@@ -7,6 +7,18 @@ import com.rgplayer.shared.recommendation.ExtractedAudioFeatures
 import java.io.File
 import java.security.MessageDigest
 
+data class LibraryDeltaEvent(
+    val changedPaths: Set<String> = emptySet(),
+    val requiresFullDiff: Boolean = false,
+)
+
+data class QuickDeltaResult(
+    val changedTracks: List<Track> = emptyList(),
+    val removedTrackIds: Set<String> = emptySet(),
+    val newToken: String? = null,
+    val handledAllRoots: Boolean = false,
+)
+
 interface PlatformLibraryBridge {
     val appDataDir: File
     val artworkCacheDir: File
@@ -25,6 +37,41 @@ interface PlatformLibraryBridge {
         onRootInaccessible: ((String) -> Unit)? = null,
         onProgress: (ScanProgress) -> Unit,
     ): List<Track>
+
+    /**
+     * Starts an OS-native filesystem / MediaStore watcher for configured [roots].
+     * Returns an idempotent stop callback to unregister watchers cleanly.
+     */
+    fun startLibraryWatcher(
+        roots: List<String>,
+        onDelta: (LibraryDeltaEvent) -> Unit,
+    ): () -> Unit = { }
+
+    /**
+     * Scans ONLY the exact newly created or modified audio files reported by the OS watcher,
+     * skipping unchanged files without walking the full directory tree.
+     */
+    suspend fun scanDeltaFiles(
+        filePaths: Set<String>,
+        roots: List<String>,
+        existingTracks: List<Track>,
+    ): List<Track>? = null
+
+    /**
+     * Fast OS-level delta check (e.g. Android MediaStore GENERATION_MODIFIED > lastGen)
+     * that returns ONLY added/modified tracks and deleted track IDs in milliseconds.
+     */
+    suspend fun checkQuickDelta(
+        roots: List<String>,
+        existingTracks: List<Track>,
+        lastToken: String?,
+    ): QuickDeltaResult? = null
+
+    /**
+     * Returns the current OS media-index token (e.g. Android MediaStore version + generation)
+     * to store after a full scan so future delta checks skip unchanged libraries in 0ms.
+     */
+    fun currentLibraryDeltaToken(): String? = null
 
     /**
      * Writes user-approved tags and artwork directly into the audio file on disk / storage.

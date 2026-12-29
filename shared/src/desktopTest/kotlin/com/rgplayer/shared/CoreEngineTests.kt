@@ -3,17 +3,27 @@ package com.rgplayer.shared
 import com.rgplayer.shared.db.DesktopSqlDatabase
 import com.rgplayer.shared.db.RgPlayerRepository
 import com.rgplayer.shared.library.ArtworkCache
+import com.rgplayer.shared.library.AudioFileHasher
 import com.rgplayer.shared.library.AudioTagEditor
+import com.rgplayer.shared.library.LibraryDeltaEvent
+import com.rgplayer.shared.library.PlatformLibraryBridge
+import com.rgplayer.shared.library.QuickDeltaResult
 import com.rgplayer.shared.lyrics.LrcParser
 import com.rgplayer.shared.metadata.MetadataSanitizer
+import com.rgplayer.shared.model.ContextResumeBehavior
+import com.rgplayer.shared.model.ContextResumePoint
 import com.rgplayer.shared.model.LyricsRecord
 import com.rgplayer.shared.model.MetadataPatch
 import com.rgplayer.shared.model.PlaybackContext
 import com.rgplayer.shared.model.PlaybackContextType
+import com.rgplayer.shared.model.PlaybackState
 import com.rgplayer.shared.model.PlaylistSortOrder
 import com.rgplayer.shared.model.RepeatMode
+import com.rgplayer.shared.model.ScanProgress
 import com.rgplayer.shared.model.SortDirection
 import com.rgplayer.shared.model.Track
+import com.rgplayer.shared.model.UserProfile
+import com.rgplayer.shared.playback.AudioPlayerEngine
 import com.rgplayer.shared.playback.QueueManager
 import com.rgplayer.shared.recommendation.LocalAudioAnalyzer
 import com.rgplayer.shared.recommendation.LocalRecommendationEngine
@@ -32,9 +42,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 class CoreEngineTests {
     @get:Rule
@@ -1369,5 +1388,657 @@ class CoreEngineTests {
         val tempM4b = File(tempFolder.root, "sample_book.m4b").apply { writeBytes(byteArrayOf(0, 0, 0, 8, 102, 116, 121, 112)) }
         val fallbackTags = AudioTagEditor.readTags(tempM4b)
         assertEquals("sample_book", fallbackTags.title)
+    }
+
+    // 22. Per-playlist/folder resume points and UserProfile round-trip across SyncSnapshot LWW merge
+    @Test
+    fun syncSnapshotMergesUserProfileAndContextResumePointsWithLww() {
+        val (dbA, repoA) = openRepo("profile-sync-a")
+        val (dbB, repoB) = openRepo("profile-sync-b")
+        val artDirA = File(tempFolder.root, "art-a").apply { mkdirs() }
+        val artDirB = File(tempFolder.root, "art-b").apply { mkdirs() }
+        try {
+            val trackA = Track(
+                id = "tA",
+                contentHash = "hash-book-1",
+                relativePath = "Books/Chapter1.m4b",
+                localUri = "/books/Chapter1.m4b",
+                fileName = "Chapter1.m4b",
+                fileSize = 2048L,
+                fileModifiedAt = 1_700_000_000_000L,
+                title = "Chapter 1",
+                artist = "Narrator",
+                album = "Books",
+                durationMs = 600_000L,
+            )
+            val trackB = Track(
+                id = "tB",
+                contentHash = "hash-book-1",
+                relativePath = "Audiobooks/Chapter1.m4b",
+                localUri = "/audiobooks/Chapter1.m4b",
+                fileName = "Chapter1.m4b",
+                fileSize = 2048L,
+                fileModifiedAt = 1_700_000_000_000L,
+                title = "Chapter 1",
+                artist = "Narrator",
+                album = "Audiobooks",
+                durationMs = 600_000L,
+            )
+            repoA.saveTrack(trackA)
+            repoB.saveTrack(trackB)
+
+            val avatarBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4)
+            val avatarB64 = java.util.Base64.getEncoder().encodeToString(avatarBytes)
+            repoA.saveUserProfile(
+                UserProfile(
+                    displayName = "Alireza",
+                    bio = "Audiobooks & Lo-Fi",
+                    avatarBase64 = avatarB64,
+                    updatedAt = 2_000L,
+                ),
+            )
+            repoB.saveUserProfile(
+                UserProfile(
+                    displayName = "Old Name",
+                    bio = "",
+                    updatedAt = 1_000L,
+                ),
+            )
+
+            val resumeKey = RgPlayerStore.buildContextResumeKey(PlaybackContextType.FOLDER, "Books")
+            repoA.saveContextResumePoint(
+                ContextResumePoint(
+                    contextKey = resumeKey,
+                    contextType = PlaybackContextType.FOLDER,
+                    contextId = "Books",
+                    trackId = trackA.id,
+                    trackContentHash = trackA.contentHash,
+                    trackRelativePath = trackA.relativePath,
+                    trackFileName = trackA.fileName,
+                    trackTitle = trackA.title,
+                    positionMs = 142_000L,
+                    updatedAt = 3_000L,
+                ),
+            )
+
+            val snapshot = LocalBackupManager.buildSnapshot(repoA, "Android Phone")
+            assertNotNull(snapshot.userProfile)
+            assertEquals("Alireza", snapshot.userProfile?.displayName)
+            assertEquals(1, snapshot.resumePoints.size)
+
+            LocalBackupManager.mergeSnapshot(repoB, artDirB, snapshot)
+
+            val mergedProfile = repoB.getUserProfile()
+            assertEquals("Alireza", mergedProfile.displayName)
+            assertEquals("Audiobooks & Lo-Fi", mergedProfile.bio)
+            assertNotNull(mergedProfile.avatarPath)
+            assertTrue(File(mergedProfile.avatarPath!!).exists())
+
+            val mergedResume = repoB.getContextResumePoint(resumeKey)
+            assertNotNull(mergedResume)
+            assertEquals(trackB.id, mergedResume?.trackId)
+            assertEquals(142_000L, mergedResume?.positionMs)
+        } finally {
+            dbA.close()
+            dbB.close()
+        }
+    }
+
+    private class FakeAudioPlayerEngine : AudioPlayerEngine {
+        private val _playbackState = MutableStateFlow(PlaybackState())
+        override val playbackState: StateFlow<PlaybackState> = _playbackState.asStateFlow()
+        override var onTrackCompleted: (() -> Unit)? = null
+        override var onNextRequested: (() -> Unit)? = null
+        override var onPreviousRequested: (() -> Unit)? = null
+
+        override fun play(track: Track) = play(track, 0L)
+
+        override fun play(track: Track, startPositionMs: Long) {
+            _playbackState.value = _playbackState.value.copy(
+                currentTrack = track,
+                isPlaying = true,
+                positionMs = startPositionMs,
+                durationMs = track.durationMs,
+            )
+        }
+
+        fun setPosition(posMs: Long) {
+            _playbackState.update { it.copy(positionMs = posMs) }
+        }
+
+        override fun pause() {
+            _playbackState.update { it.copy(isPlaying = false) }
+        }
+
+        override fun resume() {
+            _playbackState.update { it.copy(isPlaying = true) }
+        }
+
+        override fun togglePlayPause() {
+            _playbackState.update { it.copy(isPlaying = !it.isPlaying) }
+        }
+
+        override fun seekTo(positionMs: Long) {
+            _playbackState.update { it.copy(positionMs = positionMs) }
+        }
+
+        override fun setVolume(volume: Float) {
+            _playbackState.update { it.copy(volume = volume) }
+        }
+
+        override fun stop() {
+            _playbackState.update { it.copy(isPlaying = false, positionMs = 0L) }
+        }
+
+        override fun release() {}
+    }
+
+    private class FakeLibraryBridge(
+        override val appDataDir: File,
+        private val tracksProvider: () -> List<Track> = { emptyList() },
+        private val onSyncWrite: ((ByteArray) -> Unit)? = null,
+    ) : PlatformLibraryBridge {
+        override val artworkCacheDir: File = File(appDataDir, "artwork").apply { mkdirs() }
+        var syncArchiveBytes: ByteArray? = null
+
+        override suspend fun scanRoots(
+            roots: List<String>,
+            existingTracks: List<Track>,
+            onBatchScanned: (suspend (List<Track>) -> Unit)?,
+            onRootInaccessible: ((String) -> Unit)?,
+            onProgress: (ScanProgress) -> Unit,
+        ): List<Track> {
+            val discovered = tracksProvider()
+            onBatchScanned?.invoke(discovered)
+            onProgress(ScanProgress(isScanning = false, scannedFiles = discovered.size, totalFiles = discovered.size))
+            return discovered
+        }
+
+        override suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<String> =
+            Result.success(track.contentHash)
+
+        override suspend fun readSyncFolderFile(folderUri: String, fileName: String): Result<ByteArray?> =
+            Result.success(syncArchiveBytes)
+
+        override suspend fun writeSyncFolderFile(folderUri: String, fileName: String, bytes: ByteArray): Result<Unit> {
+            syncArchiveBytes = bytes
+            onSyncWrite?.invoke(bytes)
+            return Result.success(Unit)
+        }
+    }
+
+    private fun waitUntil(timeoutMs: Long = 4_000L, predicate: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (predicate()) return
+            Thread.sleep(20)
+        }
+        assertTrue("Condition was not satisfied within ${timeoutMs}ms", predicate())
+    }
+
+    // 23. Audit #1: Rescanning an edited track via onBatchScanned + return value must NOT create duplicate rows
+    @Test
+    fun rescanAfterFileEditDoesNotDuplicateTrackOrDropPlaylist() {
+        val (db, repo) = openRepo("audit-rescan-dedup")
+        val dataDir = tempFolder.newFolder("rescan-data")
+        val initial = sampleTrack(
+            id = "orig-1",
+            hash = "hash-old",
+            title = "Edited Song",
+            relativePath = "Rock/Edited.mp3",
+            localUri = "E:/Music/Rock/Edited.mp3",
+        )
+        repo.saveTrack(initial)
+        val playlist = repo.createPlaylist("Rock")
+        repo.addTrackToPlaylist(playlist.id, initial.id)
+        repo.addLibraryRoot("E:/Music", "Music")
+
+        val editedScan = initial.copy(
+            id = "fresh-scan-uuid",
+            contentHash = "hash-new-after-edit",
+            fileModifiedAt = initial.fileModifiedAt + 5_000L,
+        )
+        val bridge = FakeLibraryBridge(dataDir, tracksProvider = { listOf(editedScan) })
+        val engine = FakeAudioPlayerEngine()
+        val store = RgPlayerStore(repo, engine, bridge)
+        try {
+            store.rescanLibrary()
+            waitUntil { !store.uiState.value.scanProgress.isScanning && store.uiState.value.allTracks.any { it.contentHash == "hash-new-after-edit" } }
+
+            // Run a second rescan to guarantee idempotence
+            store.rescanLibrary()
+            waitUntil { !store.uiState.value.scanProgress.isScanning }
+
+            val allTracks = repo.getAllTracks()
+            assertEquals("Rescanning edited file must keep exactly 1 track row", 1, allTracks.size)
+            assertEquals("Original canonical track ID must be preserved", "orig-1", allTracks.single().id)
+            assertEquals("hash-new-after-edit", allTracks.single().contentHash)
+            assertTrue(allTracks.single().isAvailableLocally)
+            assertEquals(
+                listOf("orig-1"),
+                repo.getPlaylistTrackEntries(playlist.id, PlaylistSortOrder.CUSTOM, SortDirection.ASC).map { it.trackId },
+            )
+        } finally {
+            store.close()
+            db.close()
+        }
+    }
+
+    // 24. Audit #2: Nested DesktopSqlDatabase.transaction uses SAVEPOINT so outer rollback reverts everything
+    @Test
+    fun nestedDesktopSqlTransactionRollsBackAtomicallyOnError() {
+        val (db, repo) = openRepo("audit-savepoint")
+        try {
+            repo.saveUserProfile(UserProfile(displayName = "Before", bio = "Original", updatedAt = 100L))
+            val plBefore = repo.createPlaylist("Existing")
+
+            var threw = false
+            try {
+                db.transaction {
+                    repo.saveTrack(sampleTrack("t-rollback", title = "Should Not Commit"))
+                    // saveUserProfile opens an inner nested transaction
+                    repo.saveUserProfile(UserProfile(displayName = "AfterNested", bio = "Temp", updatedAt = 200L))
+                    throw IllegalStateException("Simulated mid-merge failure")
+                }
+            } catch (_: IllegalStateException) {
+                threw = true
+            }
+
+            assertTrue(threw)
+            assertNull("Track from aborted outer transaction must be rolled back", repo.getTrackById("t-rollback"))
+            assertEquals("Before", repo.getUserProfile().displayName)
+            assertEquals(listOf(plBefore.id), repo.getAllPlaylists().map { it.id })
+        } finally {
+            db.close()
+        }
+    }
+
+    // 25. Audit #3: Playing a user-queued track must NOT overwrite the active playlist's resume point
+    @Test
+    fun userQueuedTrackDoesNotOverwriteActivePlaylistResumePoint() {
+        val (db, repo) = openRepo("audit-queue-resume")
+        val dataDir = tempFolder.newFolder("queue-resume-data")
+        val t1 = sampleTrack("p1", title = "Chapter 1", durationMs = 300_000L)
+        val t2 = sampleTrack("p2", title = "Chapter 2", durationMs = 300_000L)
+        val queued = sampleTrack("q1", title = "Random Interlude", durationMs = 200_000L)
+        listOf(t1, t2, queued).forEach(repo::saveTrack)
+        val pl = repo.createPlaylist("Book")
+        repo.addTrackToPlaylist(pl.id, t1.id)
+        repo.addTrackToPlaylist(pl.id, t2.id)
+
+        val engine = FakeAudioPlayerEngine()
+        val store = RgPlayerStore(repo, engine, FakeLibraryBridge(dataDir))
+        try {
+            store.selectPlaylist(pl.id)
+            waitUntil { store.uiState.value.selectedPlaylistId == pl.id }
+
+            store.playTrackFromPlaylist(pl.id, t1.id)
+            store.seekTo(65_000L)
+            val resumeKey = RgPlayerStore.buildContextResumeKey(PlaybackContextType.PLAYLIST, pl.id)
+            waitUntil { repo.getContextResumePoint(resumeKey)?.positionMs == 65_000L }
+
+            // Queue an unrelated track and advance into it
+            store.addToQueue(queued)
+            store.skipNext()
+            assertTrue("Current track must be flagged as from user queue", store.queueManager.state.value.isCurrentTrackFromUserQueue)
+            assertEquals(queued.id, store.queueManager.state.value.currentTrack?.id)
+
+            // Seeking / pausing / closing while playing queued track must NOT touch Book's resume point
+            store.seekTo(120_000L)
+            engine.setPosition(120_000L)
+            store.togglePlayPause()
+            store.close()
+
+            // Reopen persisted DB after shutdown to verify saved resume state
+            val (reopenedDb, reopenedRepo) = openRepo("audit-queue-resume")
+            try {
+                val saved = reopenedRepo.getContextResumePoint(resumeKey)
+                assertNotNull(saved)
+                assertEquals("Book resume track must stay Chapter 1", t1.id, saved!!.trackId)
+                assertEquals("Book resume position must stay 65s", 65_000L, saved.positionMs)
+            } finally {
+                reopenedDb.close()
+            }
+        } finally {
+            db.close()
+        }
+    }
+
+    // 26. Audit #4: Natural playlist completion + close() and clear-tombstone sync must never resurrect resume point
+    @Test
+    fun completedPlaylistAndClearedResumeTombstoneNeverResurrect() {
+        val (dbA, repoA) = openRepo("audit-resume-a")
+        val (dbB, repoB) = openRepo("audit-resume-b")
+        val dataDir = tempFolder.newFolder("resume-tombstone-data")
+        val artDirB = tempFolder.newFolder("resume-tombstone-art-b")
+        val track = sampleTrack("only-1", hash = "hash-only-1", title = "Final Chapter", durationMs = 120_000L)
+        repoA.saveTrack(track)
+        repoB.saveTrack(track)
+        val pl = repoA.createPlaylist("Short Book")
+        repoA.addTrackToPlaylist(pl.id, track.id)
+
+        val engine = FakeAudioPlayerEngine()
+        val store = RgPlayerStore(repoA, engine, FakeLibraryBridge(dataDir))
+        try {
+            // Turn off smart autoplay so end-of-playlist stops cleanly
+            if (store.uiState.value.smartAutoplayEnabled) store.toggleSmartAutoplay()
+            store.selectPlaylist(pl.id)
+            waitUntil { store.uiState.value.selectedPlaylistId == pl.id }
+
+            store.playTrackFromPlaylist(pl.id, track.id)
+            store.seekTo(50_000L)
+            val resumeKey = RgPlayerStore.buildContextResumeKey(PlaybackContextType.PLAYLIST, pl.id)
+            waitUntil { repoA.getContextResumePoint(resumeKey)?.positionMs == 50_000L }
+
+            // Export snapshot BEFORE completion to simulate an older remote device B still holding the 50s resume point
+            val olderSnapshot = LocalBackupManager.buildSnapshot(repoA, "Device B")
+            LocalBackupManager.mergeSnapshot(repoB, artDirB, olderSnapshot)
+            assertEquals(50_000L, repoB.getContextResumePoint(resumeKey)?.positionMs)
+
+            // Now track finishes naturally on Device A, then app closes
+            engine.setPosition(119_500L)
+            Thread.sleep(15)
+            engine.onTrackCompleted?.invoke()
+            waitUntil { repoA.getContextResumePoint(resumeKey) == null }
+            store.close()
+
+            // Reopen Device A DB after shutdown to verify close() did not resurrect resume point
+            val (reopenedDbA, reopenedRepoA) = openRepo("audit-resume-a")
+            try {
+                assertNull("close() must NOT re-write cleared resume point after natural end", reopenedRepoA.getContextResumePoint(resumeKey))
+
+                // Syncing older snapshot from Device B onto Device A must NOT resurrect cleared resume point
+                LocalBackupManager.mergeSnapshot(reopenedRepoA, dataDir, olderSnapshot)
+                assertNull("Older snapshot must NOT resurrect tombstoned resume point", reopenedRepoA.getContextResumePoint(resumeKey))
+
+                // Syncing Device A's newer tombstone snapshot onto Device B MUST clear Device B's resume point
+                val newerTombstoneSnapshot = LocalBackupManager.buildSnapshot(reopenedRepoA, "Device A")
+                LocalBackupManager.mergeSnapshot(repoB, artDirB, newerTombstoneSnapshot)
+                assertNull("Newer tombstone must propagate clear to Device B", repoB.getContextResumePoint(resumeKey))
+            } finally {
+                reopenedDbA.close()
+            }
+        } finally {
+            dbA.close()
+            dbB.close()
+        }
+    }
+
+    // 27. Audit #8: previous_content_hash index must exist on tracks table
+    @Test
+    fun tracksTableHasPreviousContentHashIndex() {
+        val (db, _) = openRepo("audit-index")
+        try {
+            val indexNames = db.query("PRAGMA index_list(tracks)") { row ->
+                row.getString("name").orEmpty()
+            }
+            assertTrue(
+                "Expected idx_tracks_previous_content_hash in $indexNames",
+                indexNames.contains("idx_tracks_previous_content_hash"),
+            )
+        } finally {
+            db.close()
+        }
+    }
+
+    // 28. Audit #10: Sync must NEVER merge two different audio files that only share relativePath
+    @Test
+    fun syncDoesNotRelinkDifferentAudioFilesSharingRelativePath() {
+        val (dbA, repoA) = openRepo("audit-sync-path-a")
+        val (dbB, repoB) = openRepo("audit-sync-path-b")
+        val artDirB = tempFolder.newFolder("sync-path-art-b")
+        try {
+            val trackA = sampleTrack(
+                id = "a-track-1",
+                hash = "sha256-book-alpha",
+                title = "Book Alpha Ch1",
+                relativePath = "Books/01.m4b",
+                localUri = "E:/Books/01.m4b",
+            )
+            val trackB = sampleTrack(
+                id = "b-track-1",
+                hash = "sha256-book-beta",
+                title = "Book Beta Ch1",
+                relativePath = "Books/01.m4b",
+                localUri = "D:/Books/01.m4b",
+            )
+            repoA.saveTrack(trackA)
+            val plA = repoA.createPlaylist("Alpha Playlist")
+            repoA.addTrackToPlaylist(plA.id, trackA.id)
+
+            repoB.saveTrack(trackB)
+
+            val snapA = LocalBackupManager.buildSnapshot(repoA, "Device A")
+            LocalBackupManager.mergeSnapshot(repoB, artDirB, snapA)
+
+            // Local Book Beta must remain untouched and NOT be attached to Alpha Playlist
+            val localBeta = repoB.getTrackById("b-track-1")
+            assertNotNull(localBeta)
+            assertEquals("Book Beta Ch1", localBeta!!.title)
+            assertEquals("sha256-book-beta", localBeta.contentHash)
+
+            val plEntriesOnB = repoB.getPlaylistTrackEntries(plA.id, PlaylistSortOrder.CUSTOM, SortDirection.ASC)
+            assertEquals(1, plEntriesOnB.size)
+            assertFalse(
+                "Alpha Playlist must NOT point to unrelated local track b-track-1",
+                plEntriesOnB.single().trackId == "b-track-1",
+            )
+            assertFalse(
+                "Unmatched remote track must remain unavailable locally",
+                plEntriesOnB.single().track.isAvailableLocally,
+            )
+        } finally {
+            dbA.close()
+            dbB.close()
+        }
+    }
+
+    // 29. Audit #11: AudioFileHasher.hashStream must match hashFile for >384 KB, unknown-size, and short-read streams
+    @Test
+    fun audioFileHasherStreamMatchesFileForLargeAndShortReadInputs() {
+        val smallBytes = ByteArray(64 * 1024) { idx -> ((idx * 31) and 0xFF).toByte() }
+        val largeBytes = ByteArray(1_050_000) { idx -> ((idx * 17 + (idx ushr 9)) and 0xFF).toByte() }
+
+        val smallFile = File(tempFolder.root, "small.mp3").apply { writeBytes(smallBytes) }
+        val largeFile = File(tempFolder.root, "large.m4b").apply { writeBytes(largeBytes) }
+
+        val expectedSmall = AudioFileHasher.hashFile(smallFile)
+        val expectedLarge = AudioFileHasher.hashFile(largeFile)
+
+        assertEquals(expectedSmall, AudioFileHasher.hashStream(ByteArrayInputStream(smallBytes), smallBytes.size.toLong()))
+        assertEquals(expectedLarge, AudioFileHasher.hashStream(ByteArrayInputStream(largeBytes), largeBytes.size.toLong()))
+        assertEquals(expectedLarge, AudioFileHasher.hashStream(ByteArrayInputStream(largeBytes), knownSize = 0L))
+
+        // Short-read InputStream returning at most 777 bytes per read() and skipping at most 1024 bytes per skip()
+        val shortReadStream = object : InputStream() {
+            private var pos = 0
+            override fun read(): Int = if (pos < largeBytes.size) largeBytes[pos++].toInt() and 0xFF else -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (pos >= largeBytes.size) return -1
+                val n = minOf(len, 777, largeBytes.size - pos)
+                System.arraycopy(largeBytes, pos, b, off, n)
+                pos += n
+                return n
+            }
+
+            override fun skip(n: Long): Long {
+                val actual = minOf(n, 1024L, (largeBytes.size - pos).toLong()).coerceAtLeast(0L)
+                pos += actual.toInt()
+                return actual
+            }
+        }
+        assertEquals(
+            "Short-read stream hash must match hashFile byte-for-byte",
+            expectedLarge,
+            AudioFileHasher.hashStream(shortReadStream, largeBytes.size.toLong()),
+        )
+    }
+
+    // 30. Audit #12: Sync preference toggles allow excluding profile and/or resume points from snapshots & merges
+    @Test
+    fun syncPreferencesExcludeProfileAndResumePointsWhenDisabled() {
+        val (dbA, repoA) = openRepo("audit-privacy-a")
+        val (dbB, repoB) = openRepo("audit-privacy-b")
+        val artDirB = tempFolder.newFolder("privacy-art-b")
+        try {
+            val track = sampleTrack("p-t1", hash = "hash-p1")
+            repoA.saveTrack(track)
+            repoB.saveTrack(track)
+            repoA.saveUserProfile(UserProfile(displayName = "Private Name", bio = "Secret", updatedAt = 5_000L))
+            val key = RgPlayerStore.buildContextResumeKey(PlaybackContextType.FOLDER, "PrivateFolder")
+            repoA.saveContextResumePoint(
+                ContextResumePoint(
+                    contextKey = key,
+                    contextType = PlaybackContextType.FOLDER,
+                    contextId = "PrivateFolder",
+                    trackId = track.id,
+                    trackContentHash = track.contentHash,
+                    trackRelativePath = track.relativePath,
+                    trackFileName = track.fileName,
+                    trackTitle = track.title,
+                    positionMs = 42_000L,
+                    updatedAt = 5_000L,
+                ),
+            )
+
+            // Opt out on sender A
+            repoA.setSyncValue("sync_include_profile", "0")
+            repoA.setSyncValue("sync_include_resume_points", "0")
+            val filteredSnapshot = LocalBackupManager.buildSnapshot(repoA, "Device A")
+            assertNull("Profile must be omitted when sync_include_profile=0", filteredSnapshot.userProfile)
+            assertTrue("Resume points must be omitted when sync_include_resume_points=0", filteredSnapshot.resumePoints.isEmpty())
+
+            // Re-enable on sender A, opt out on receiver B
+            repoA.setSyncValue("sync_include_profile", "1")
+            repoA.setSyncValue("sync_include_resume_points", "1")
+            val fullSnapshot = LocalBackupManager.buildSnapshot(repoA, "Device A")
+            assertNotNull(fullSnapshot.userProfile)
+            assertEquals(1, fullSnapshot.resumePoints.size)
+
+            repoB.setSyncValue("sync_include_profile", "0")
+            repoB.setSyncValue("sync_include_resume_points", "0")
+            LocalBackupManager.mergeSnapshot(repoB, artDirB, fullSnapshot)
+            assertEquals("", repoB.getUserProfile().displayName)
+            assertNull(repoB.getContextResumePoint(key))
+        } finally {
+            dbA.close()
+            dbB.close()
+        }
+    }
+
+    // 31. Audit #14: Auto-Sync Folder writes debounced archive automatically on playlist mutations
+    @Test
+    fun syncFolderAutoSyncsAfterPlaylistMutations() {
+        val (db, repo) = openRepo("audit-autosync")
+        val dataDir = tempFolder.newFolder("autosync-data")
+        val track = sampleTrack("auto-1", title = "Synced Track")
+        repo.saveTrack(track)
+
+        val writeCount = AtomicInteger(0)
+        val firstWriteLatch = CountDownLatch(1)
+        val secondWriteLatch = CountDownLatch(2)
+        val bridge = FakeLibraryBridge(
+            appDataDir = dataDir,
+            onSyncWrite = {
+                writeCount.incrementAndGet()
+                firstWriteLatch.countDown()
+                secondWriteLatch.countDown()
+            },
+        )
+        val store = RgPlayerStore(repo, FakeAudioPlayerEngine(), bridge)
+        try {
+            store.configureSyncFolder("fake-sync-folder", "MySync")
+            assertTrue("Initial sync folder setup must write archive", firstWriteLatch.await(4, TimeUnit.SECONDS))
+
+            // Mutate playlists -> debounced auto-sync must trigger automatically without pressing Sync Now
+            store.createPlaylist("Auto Synced Playlist")
+            assertTrue("Playlist mutation must auto-write Sync Folder archive", secondWriteLatch.await(6, TimeUnit.SECONDS))
+            assertTrue(writeCount.get() >= 2)
+        } finally {
+            store.close()
+            db.close()
+        }
+    }
+
+    // 32. Fast OS delta sync & live watcher add newly dropped tracks without triggering a full scanRoots
+    @Test
+    fun quickDeltaAndLiveWatcherAddOnlyNewTracksWithoutFullRescan() {
+        val (db, repo) = openRepo("delta-watcher")
+        val dataDir = tempFolder.newFolder("delta-watcher-data")
+        val existing1 = sampleTrack("e1", hash = "h-e1", title = "Existing 1")
+        val existingRemoved = sampleTrack("e2", hash = "h-e2", title = "Removed Song")
+        repo.saveTrack(existing1)
+        repo.saveTrack(existingRemoved)
+        repo.addLibraryRoot("media_store://audio", "Device Audio")
+
+        val fullScanCalls = AtomicInteger(0)
+        val deltaFileCalls = AtomicInteger(0)
+        var capturedListener: ((LibraryDeltaEvent) -> Unit)? = null
+        val newViaDelta = sampleTrack("n1", hash = "h-n1", title = "Delta Added Song")
+        val newViaWatcher = sampleTrack("n2", hash = "h-n2", title = "Watcher Dropped Song", localUri = "E:/Music/new2.mp3")
+
+        val bridge = object : PlatformLibraryBridge {
+            override val appDataDir: File = dataDir
+            override val artworkCacheDir: File = File(dataDir, "artwork").apply { mkdirs() }
+
+            override suspend fun scanRoots(
+                roots: List<String>,
+                existingTracks: List<Track>,
+                onBatchScanned: (suspend (List<Track>) -> Unit)?,
+                onRootInaccessible: ((String) -> Unit)?,
+                onProgress: (ScanProgress) -> Unit,
+            ): List<Track> {
+                fullScanCalls.incrementAndGet()
+                return existingTracks
+            }
+
+            override fun startLibraryWatcher(roots: List<String>, onDelta: (LibraryDeltaEvent) -> Unit): () -> Unit {
+                capturedListener = onDelta
+                return { capturedListener = null }
+            }
+
+            override suspend fun scanDeltaFiles(
+                filePaths: Set<String>,
+                roots: List<String>,
+                existingTracks: List<Track>,
+            ): List<Track> {
+                deltaFileCalls.incrementAndGet()
+                return if (filePaths.contains("E:/Music/new2.mp3")) listOf(newViaWatcher) else emptyList()
+            }
+
+            override suspend fun checkQuickDelta(
+                roots: List<String>,
+                existingTracks: List<Track>,
+                lastToken: String?,
+            ): QuickDeltaResult = QuickDeltaResult(
+                changedTracks = listOf(newViaDelta),
+                removedTrackIds = setOf(existingRemoved.id),
+                newToken = "v1:42",
+                handledAllRoots = true,
+            )
+
+            override suspend fun writeTagsToLocalFile(track: Track, patch: MetadataPatch): Result<String> =
+                Result.success(track.contentHash)
+        }
+
+        val store = RgPlayerStore(repo, FakeAudioPlayerEngine(), bridge)
+        try {
+            waitUntil { capturedListener != null }
+
+            // 1) Quick delta sync handles 1 added + 1 removed track with ZERO full scanRoots calls
+            store.rescanLibrary()
+            waitUntil { repo.getTrackById("n1") != null && repo.getTrackById("e2")?.isAvailableLocally == false }
+            assertEquals("Quick delta must bypass full scanRoots", 0, fullScanCalls.get())
+            assertEquals("v1:42", repo.getSyncValue("library_delta_token"))
+
+            // 2) Live OS watcher event for 1 newly dropped file indexes ONLY that file via scanDeltaFiles
+            capturedListener!!.invoke(LibraryDeltaEvent(changedPaths = setOf("E:/Music/new2.mp3"), requiresFullDiff = false))
+            waitUntil(timeoutMs = 5_000L) { repo.getTrackById("n2") != null }
+            assertEquals("Targeted watcher event must call scanDeltaFiles", 1, deltaFileCalls.get())
+            assertEquals("Targeted watcher event must NOT trigger full scanRoots", 0, fullScanCalls.get())
+        } finally {
+            store.close()
+            db.close()
+        }
     }
 }

@@ -182,6 +182,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionStates()
+        store.syncLibraryDeltaIfNeeded()
     }
 
     override fun onNewIntent(intent: Intent) {

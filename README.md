@@ -69,6 +69,8 @@ All links below always point to the **latest release** automatically — you can
 
 On the home screen, choose **Scan Music Folder** on Android or **Add Music Folder** on desktop. Select a folder and play a track. You can turn the whole folder into a playlist, give it a cover and reuse songs in other playlists without copying the audio files.
 
+> **Audiobooks & AAC (`.m4b`, `.m4a`, `.aac`) on Desktop:** Android plays `.m4b` / `.m4a` natively via Media3. On **Windows**, install [FFmpeg](https://ffmpeg.org/) on your `PATH` (e.g. `winget install Gyan.FFmpeg`) to play `.m4b` / `.m4a` / `.aac` files. On **macOS**, tracks under 3 hours decode automatically via built-in `afconvert`; for multi-hour `.m4b` audiobooks, install FFmpeg (`brew install ffmpeg`) for instant streaming playback.
+
 ## What plays next?
 
 Swipe two songs into the queue while a playlist is on shuffle. RG Player plays your picks in order, then returns to the playlist. When the playlist ends, Smart Radio can keep playing music from your library, even in airplane mode.

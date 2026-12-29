@@ -2,9 +2,13 @@ package com.rgplayer.android.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.LruCache
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -13,6 +17,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -36,6 +41,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
@@ -69,10 +76,15 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
     private var pendingAutoPlay: Boolean = true
     private var pendingSeekMs: Long? = null
     private var currentVolume: Float = 1.0f
+    private var currentSpeed: Float = 1.0f
     private var completionDispatched: Boolean = false
     private var isReleased: Boolean = false
+    private var trackLoadGeneration: Long = 0L
+    private var activeTrackId: String? = null
 
     private var pollingJob: Job? = null
+    private var loadMediaJob: Job? = null
+    private val notificationArtCache = LruCache<String, ByteArray>(16)
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -98,6 +110,10 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
                 }
                 Player.STATE_ENDED -> {
                     stopPositionPolling()
+                    val endedId = player.currentMediaItem?.mediaId
+                    if (activeTrackId != null && endedId != null && endedId != activeTrackId) {
+                        return
+                    }
                     val dur = resolveDurationMs(player)
                     _playbackState.update {
                         it.copy(
@@ -171,12 +187,14 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
                     mediaController = controller
                     controller.addListener(playerListener)
                     controller.volume = currentVolume
+                    controller.setPlaybackParameters(PlaybackParameters(currentSpeed, 1.0f))
                     flushPendingTrack(controller)
                 } catch (_: Exception) {
                     val local = createFallbackPlayer()
                     fallbackPlayer = local
                     local.addListener(playerListener)
                     local.volume = currentVolume
+                    local.setPlaybackParameters(PlaybackParameters(currentSpeed, 1.0f))
                     flushPendingTrack(local)
                 }
             },
@@ -211,18 +229,24 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
     }
 
     override fun play(track: Track) {
+        play(track, 0L)
+    }
+
+    override fun play(track: Track, startPositionMs: Long) {
         runOnMain {
             if (isReleased) return@runOnMain
             completionDispatched = false
             pendingAutoPlay = true
-            pendingSeekMs = null
+            val initialPos = startPositionMs.coerceAtLeast(0L)
+            pendingSeekMs = initialPos.takeIf { it > 0L }
 
             _playbackState.update {
                 it.copy(
                     currentTrack = track,
                     isPlaying = false,
-                    positionMs = 0L,
+                    positionMs = initialPos,
                     durationMs = track.durationMs.coerceAtLeast(0L),
+                    playbackSpeed = currentSpeed,
                     isBuffering = true,
                     errorMessage = null,
                 )
@@ -230,7 +254,7 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
 
             val player = activePlayer()
             if (player != null) {
-                startTrackOnPlayer(player, track, autoPlay = true, seekMs = null)
+                startTrackOnPlayer(player, track, autoPlay = true, seekMs = initialPos.takeIf { it > 0L })
             } else {
                 pendingTrack = track
                 connectToService()
@@ -244,19 +268,29 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
         autoPlay: Boolean,
         seekMs: Long?,
     ) {
+        val gen = ++trackLoadGeneration
+        loadMediaJob?.cancel()
+        activeTrackId = track.id
+
+        // Immediately bind & prepare MediaItem on Main thread so pause()/seekTo()/STATE_ENDED
+        // never race with asynchronous artwork decoding!
+        val cacheKey = track.artworkPath?.takeIf { it.isNotBlank() } ?: track.localUri
+        val cachedArt = notificationArtCache.get(cacheKey)
         try {
-            val mediaItem = buildMediaItem(track)
-            player.setMediaItem(mediaItem)
-            player.volume = currentVolume
-            player.prepare()
+            val active = activePlayer() ?: player
+            val mediaItem = buildMediaItem(track, cachedArt)
+            active.setMediaItem(mediaItem)
+            active.volume = currentVolume
+            active.setPlaybackParameters(PlaybackParameters(currentSpeed, 1.0f))
+            active.prepare()
             if (seekMs != null && seekMs > 0L) {
-                player.seekTo(seekMs)
+                active.seekTo(seekMs)
             }
             if (autoPlay) {
-                player.play()
+                active.play()
                 startPositionPolling()
             } else {
-                player.pause()
+                active.pause()
             }
         } catch (t: Throwable) {
             stopPositionPolling()
@@ -266,6 +300,20 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
                     isBuffering = false,
                     errorMessage = t.localizedMessage ?: "Failed to load track: ${track.title}",
                 )
+            }
+            return
+        }
+
+        // If artwork wasn't cached yet, decode & scale on IO thread and attach to MediaSession overlay seamlessly
+        if (cachedArt == null) {
+            loadMediaJob = scope.launch {
+                val scaledArtworkBytes = withContext(Dispatchers.IO) {
+                    loadNotificationArtworkBytes(track)
+                }
+                if (isReleased || gen != trackLoadGeneration || activeTrackId != track.id) return@launch
+                if (scaledArtworkBytes != null && scaledArtworkBytes.isNotEmpty()) {
+                    RgPlayerPlaybackService.updateActiveArtwork(track.id, scaledArtworkBytes)
+                }
             }
         }
     }
@@ -332,6 +380,17 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
             currentVolume = clamped
             activePlayer()?.volume = clamped
             _playbackState.update { it.copy(volume = clamped) }
+        }
+    }
+
+    override fun setPlaybackSpeed(speed: Float) {
+        runOnMain {
+            if (isReleased) return@runOnMain
+            val clamped = speed.coerceIn(0.5f, 2.5f)
+            currentSpeed = clamped
+            // Media3 ExoPlayer uses built-in Sonic time-stretching: pitch = 1.0f preserves natural pitch
+            activePlayer()?.setPlaybackParameters(PlaybackParameters(clamped, 1.0f))
+            _playbackState.update { it.copy(playbackSpeed = clamped) }
         }
     }
 
@@ -418,7 +477,7 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
     }
 
     @OptIn(UnstableApi::class)
-    private fun buildMediaItem(track: Track): MediaItem {
+    private fun buildMediaItem(track: Track, artworkBytes: ByteArray?): MediaItem {
         val mediaUri = resolveMediaUri(track.localUri)
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(track.title)
@@ -431,21 +490,13 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
             .setIsPlayable(true)
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
 
-        val artworkFile = track.artworkPath
-            ?.takeIf { it.isNotBlank() }
-            ?.let(::File)
-            ?.takeIf { it.exists() && it.isFile }
-
-        if (artworkFile != null) {
-            metadataBuilder.setArtworkUri(Uri.fromFile(artworkFile))
-            runCatching {
-                if (artworkFile.length() in 1L..MAX_INLINE_ARTWORK_BYTES) {
-                    metadataBuilder.setArtworkData(
-                        artworkFile.readBytes(),
-                        MediaMetadata.PICTURE_TYPE_FRONT_COVER,
-                    )
-                }
-            }
+        // Provide scaled JPEG artwork bytes directly (safe for Android Binder IPC & SystemUI notifications;
+        // avoids file:// URIs which Android's notification shade cannot access across process boundaries).
+        if (artworkBytes != null && artworkBytes.isNotEmpty()) {
+            metadataBuilder.setArtworkData(
+                artworkBytes,
+                MediaMetadata.PICTURE_TYPE_FRONT_COVER,
+            )
         }
 
         val itemBuilder = MediaItem.Builder()
@@ -456,6 +507,91 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
         resolveExplicitMimeType(track.fileName)?.let { itemBuilder.setMimeType(it) }
         return itemBuilder.build()
     }
+
+    private fun loadNotificationArtworkBytes(track: Track): ByteArray? {
+        val cacheKey = track.artworkPath?.takeIf { it.isNotBlank() } ?: track.localUri
+        notificationArtCache.get(cacheKey)?.let { return it }
+
+        val rawBytes: ByteArray? = runCatching {
+            val cachedFile = track.artworkPath
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::File)
+                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+            if (cachedFile != null) {
+                cachedFile.readBytes()
+            } else {
+                extractEmbeddedArtwork(track.localUri)
+            }
+        }.getOrNull()
+
+        if (rawBytes == null || rawBytes.isEmpty()) return null
+        val scaled = scaleArtworkForNotification(rawBytes) ?: return null
+        notificationArtCache.put(cacheKey, scaled)
+        return scaled
+    }
+
+    private fun extractEmbeddedArtwork(localUri: String): ByteArray? {
+        if (localUri.isBlank()) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            if (localUri.startsWith("content://", ignoreCase = true)) {
+                retriever.setDataSource(appContext, Uri.parse(localUri))
+            } else {
+                val path = if (localUri.startsWith("file://", ignoreCase = true)) {
+                    Uri.parse(localUri).path ?: localUri
+                } else {
+                    localUri
+                }
+                retriever.setDataSource(path)
+            }
+            retriever.embeddedPicture
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun scaleArtworkForNotification(rawBytes: ByteArray): ByteArray? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return@runCatching null
+
+        var sampleSize = 1
+        while (maxOf(w / sampleSize, h / sampleSize) > NOTIFICATION_ART_MAX_PX * 2) {
+            sampleSize *= 2
+        }
+        val decoded = BitmapFactory.decodeByteArray(
+            rawBytes,
+            0,
+            rawBytes.size,
+            BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            },
+        ) ?: return@runCatching null
+
+        val maxDim = maxOf(decoded.width, decoded.height)
+        val finalBitmap = if (maxDim > NOTIFICATION_ART_MAX_PX) {
+            val scale = NOTIFICATION_ART_MAX_PX.toFloat() / maxDim.toFloat()
+            val tw = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val th = (decoded.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, tw, th, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+        try {
+            val out = ByteArrayOutputStream()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            out.toByteArray().takeIf { it.isNotEmpty() && it.size <= MAX_NOTIFICATION_ART_BYTES }
+        } finally {
+            finalBitmap.recycle()
+        }
+    }.getOrNull()
 
     private fun resolveExplicitMimeType(fileName: String): String? {
         return when (fileName.substringAfterLast('.', "").lowercase()) {
@@ -487,6 +623,7 @@ class AndroidAudioPlayerEngine(context: Context) : AudioPlayerEngine {
 
     companion object {
         private const val POSITION_POLL_INTERVAL_MS = 250L
-        private const val MAX_INLINE_ARTWORK_BYTES = 2L * 1024L * 1024L
+        private const val NOTIFICATION_ART_MAX_PX = 512
+        private const val MAX_NOTIFICATION_ART_BYTES = 350 * 1024
     }
 }

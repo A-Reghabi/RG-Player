@@ -11,11 +11,18 @@ interface AudioPlayerEngine {
     var onPreviousRequested: (() -> Unit)?
 
     fun play(track: Track)
+    fun play(track: Track, startPositionMs: Long) {
+        play(track)
+        if (startPositionMs > 0L) {
+            seekTo(startPositionMs)
+        }
+    }
     fun pause()
     fun resume()
     fun togglePlayPause()
     fun seekTo(positionMs: Long)
     fun setVolume(volume: Float)
+    fun setPlaybackSpeed(speed: Float) {}
     fun stop()
     fun release()
 }

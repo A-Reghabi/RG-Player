@@ -76,11 +76,22 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
     private var currentVolume: Float = 1.0f
 
     @Volatile
+    private var currentSpeed: Float = 1.0f
+
+    @Volatile
     private var usingHardwareGain: Boolean = false
 
+    private val macDecodeCacheLock = Any()
+    private var macCachedSourceKey: String? = null
+    private var macCachedWavFile: File? = null
+
     override fun play(track: Track) {
+        play(track, 0L)
+    }
+
+    override fun play(track: Track, startPositionMs: Long) {
         if (released.get()) return
-        startPlayback(track = track, startPositionMs = 0L, startPaused = false)
+        startPlayback(track = track, startPositionMs = startPositionMs.coerceAtLeast(0L), startPaused = false)
     }
 
     override fun pause() {
@@ -150,6 +161,12 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
         _playbackState.update { it.copy(volume = clamped) }
     }
 
+    override fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.5f)
+        currentSpeed = clamped
+        _playbackState.update { it.copy(playbackSpeed = clamped) }
+    }
+
     override fun stop() {
         synchronized(stateLock) {
             playbackGeneration.incrementAndGet()
@@ -172,6 +189,7 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
     override fun release() {
         if (!released.compareAndSet(false, true)) return
         stop()
+        clearMacDecodeCache()
         currentTrack = null
         onTrackCompleted = null
         onNextRequested = null
@@ -194,6 +212,7 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
                 positionMs = startPositionMs,
                 durationMs = track.durationMs.coerceAtLeast(0L),
                 volume = currentVolume,
+                playbackSpeed = currentSpeed,
                 isBuffering = true,
                 errorMessage = null,
             )
@@ -323,8 +342,14 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
             if (isMac && file.extension.lowercase() in setOf("m4b", "m4a", "mp4", "aac")) {
                 return playWithMacAfconvert(file, track, startPositionMs, startPaused, generation)
             }
+            val isWin = System.getProperty("os.name").orEmpty().lowercase().contains("win")
+            val installHint = if (isWin) {
+                "Install FFmpeg with: winget install Gyan.FFmpeg (then restart RG Player)"
+            } else {
+                "Install FFmpeg on PATH (e.g. brew install ffmpeg or apt install ffmpeg)"
+            }
             throw UnsupportedAudioFileException(
-                "Format ${file.extension.uppercase()} requires ffmpeg on PATH (${e.message ?: "ffmpeg not found"})",
+                "${file.extension.uppercase()} playback requires FFmpeg on PATH. $installHint",
             )
         }
 
@@ -355,7 +380,8 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
 
             val input = process.inputStream
             val buffer = ByteArray(16384)
-            val scaledBuffer = ByteArray(16384)
+            var scaledBuffer = ByteArray(16384)
+            val stretcher = PitchPreservingTimeStretcher(sampleRate = 44100, channels = 2)
             var totalBytesWritten = 0L
             while (isCurrentGeneration(generation)) {
                 waitWhilePaused(generation, line)
@@ -366,13 +392,20 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
 
                 val aligned = bytesRead - (bytesRead % 4)
                 if (aligned <= 0) continue
-                val toWrite = if (usingHardwareGain) {
-                    buffer
-                } else {
-                    scalePcm16Le(buffer, aligned, currentVolume, scaledBuffer)
+                val (stretchedBuf, stretchedLen) = stretcher.process(buffer, aligned, currentSpeed)
+                if (stretchedLen <= 0) continue
+                if (scaledBuffer.size < stretchedLen) scaledBuffer = ByteArray(stretchedLen)
+                writePcmChunkWithVolume(line, stretchedBuf, stretchedLen, scaledBuffer, generation)
+                totalBytesWritten += stretchedLen
+            }
+
+            if (isCurrentGeneration(generation)) {
+                val (tailBuf, tailLen) = stretcher.flush()
+                if (tailLen > 0) {
+                    if (scaledBuffer.size < tailLen) scaledBuffer = ByteArray(tailLen)
+                    writePcmChunkWithVolume(line, tailBuf, tailLen, scaledBuffer, generation)
+                    totalBytesWritten += tailLen
                 }
-                writeAllToLine(line, toWrite, aligned, generation)
-                totalBytesWritten += aligned
             }
 
             if (!isCurrentGeneration(generation)) return false
@@ -396,8 +429,23 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
         startPaused: Boolean,
         generation: Long,
     ): Boolean {
-        val tempWav = File.createTempFile("rgplayer_mac_decode_", ".wav")
-        try {
+        // Avoid converting multi-hour audiobooks (>3h) into multi-gigabyte uncompressed WAV files
+        if (track.durationMs > MAX_MAC_AFCONVERT_DURATION_MS) {
+            throw UnsupportedAudioFileException(
+                "Long ${file.extension.uppercase()} audiobooks (>3h) require FFmpeg on macOS for streaming playback (run: brew install ffmpeg).",
+            )
+        }
+        val sourceKey = "${file.absolutePath}|${file.lastModified()}|${file.length()}"
+        val cachedWav = synchronized(macDecodeCacheLock) {
+            val existing = macCachedWavFile
+            if (macCachedSourceKey == sourceKey && existing != null && existing.exists() && existing.length() > 44L) {
+                existing
+            } else {
+                null
+            }
+        }
+        val wavToPlay = cachedWav ?: run {
+            val tempWav = File.createTempFile("rgplayer_mac_decode_", ".wav").apply { deleteOnExit() }
             val convert = ProcessBuilder(
                 "/usr/bin/afconvert",
                 "-f", "WAVE",
@@ -407,11 +455,26 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
             ).redirectErrorStream(true).start()
             val exitCode = convert.waitFor()
             if (exitCode != 0 || !tempWav.exists() || tempWav.length() <= 44L) {
+                runCatching { tempWav.delete() }
                 throw UnsupportedAudioFileException("macOS afconvert failed for ${file.name} (exit $exitCode)")
             }
-            return playWithAudioSystem(tempWav, track, startPositionMs, startPaused, generation)
-        } finally {
-            runCatching { tempWav.delete() }
+            synchronized(macDecodeCacheLock) {
+                if (macCachedWavFile != null && macCachedWavFile != tempWav) {
+                    runCatching { macCachedWavFile?.delete() }
+                }
+                macCachedSourceKey = sourceKey
+                macCachedWavFile = tempWav
+            }
+            tempWav
+        }
+        return playWithAudioSystem(wavToPlay, track, startPositionMs, startPaused, generation)
+    }
+
+    private fun clearMacDecodeCache() {
+        synchronized(macDecodeCacheLock) {
+            runCatching { macCachedWavFile?.delete() }
+            macCachedWavFile = null
+            macCachedSourceKey = null
         }
     }
 
@@ -505,7 +568,11 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
 
             val chunkSize = ((4096 / frameSize).coerceAtLeast(1)) * frameSize
             val readBuffer = ByteArray(chunkSize)
-            val scaledBuffer = ByteArray(chunkSize)
+            var scaledBuffer = ByteArray(chunkSize)
+            val stretcher = PitchPreservingTimeStretcher(
+                sampleRate = targetFormat.sampleRate.toInt().coerceAtLeast(8000),
+                channels = targetFormat.channels.coerceIn(1, 2),
+            )
 
             while (isCurrentGeneration(generation)) {
                 waitWhilePaused(generation, line)
@@ -514,6 +581,11 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
                 val bytesRead = pcmStream.read(readBuffer, 0, readBuffer.size)
                 if (bytesRead == -1) {
                     if (isCurrentGeneration(generation)) {
+                        val (tailBuf, tailLen) = stretcher.flush()
+                        if (tailLen > 0) {
+                            if (scaledBuffer.size < tailLen) scaledBuffer = ByteArray(tailLen)
+                            writePcmChunkWithVolume(line, tailBuf, tailLen, scaledBuffer, generation)
+                        }
                         line.drain()
                     }
                     return isCurrentGeneration(generation)
@@ -523,12 +595,11 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
                 val alignedLength = bytesRead - (bytesRead % frameSize)
                 if (alignedLength <= 0) continue
 
-                val outBuffer = if (usingHardwareGain) {
-                    readBuffer
-                } else {
-                    scalePcm16Le(readBuffer, alignedLength, currentVolume, scaledBuffer)
-                }
-                writeAllToLine(line, outBuffer, alignedLength, generation)
+                val (stretchedBuf, stretchedLen) = stretcher.process(readBuffer, alignedLength, currentSpeed)
+                if (stretchedLen <= 0) continue
+
+                if (scaledBuffer.size < stretchedLen) scaledBuffer = ByteArray(stretchedLen)
+                writePcmChunkWithVolume(line, stretchedBuf, stretchedLen, scaledBuffer, generation)
             }
             return false
         } finally {
@@ -579,6 +650,8 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
             var scaledBuffer = ByteArray(8192)
             var conversionBuffer = ByteArray(8192)
 
+            var jflacStretcher: PitchPreservingTimeStretcher? = null
+            val sliceBuf = ByteArray(8192)
             val proxy = Proxy.newProxyInstance(
                 pcmProcessorInterface.classLoader,
                 arrayOf(pcmProcessorInterface),
@@ -699,14 +772,26 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
                             if (!isCurrentGeneration(generation)) throw PlaybackInterruptedException()
 
                             val count = minOf(sliceSize, end - cursor)
-                            if (usingHardwareGain) {
-                                activeOutLine.write(pcm16Bytes, cursor, count)
+                            val stretcher = jflacStretcher ?: PitchPreservingTimeStretcher(
+                                sampleRate = activeOutLine.format.sampleRate.toInt().coerceAtLeast(8000),
+                                channels = activeOutLine.format.channels.coerceIn(1, 2),
+                            ).also { jflacStretcher = it }
+                            val chunkBytes = if (cursor == 0 && count == pcm16Bytes.size) {
+                                pcm16Bytes
                             } else {
-                                if (scaledBuffer.size < count) {
-                                    scaledBuffer = ByteArray(count)
+                                if (count <= sliceBuf.size) {
+                                    pcm16Bytes.copyInto(sliceBuf, 0, cursor, cursor + count)
+                                    sliceBuf
+                                } else {
+                                    pcm16Bytes.copyOfRange(cursor, cursor + count)
                                 }
-                                scalePcm16LeRange(pcm16Bytes, cursor, count, currentVolume, scaledBuffer)
-                                activeOutLine.write(scaledBuffer, 0, count)
+                            }
+                            val (stretchedBuf, stretchedLen) = stretcher.process(chunkBytes, count, currentSpeed)
+                            if (stretchedLen > 0) {
+                                if (scaledBuffer.size < stretchedLen) {
+                                    scaledBuffer = ByteArray(stretchedLen)
+                                }
+                                writePcmChunkWithVolume(activeOutLine, stretchedBuf, stretchedLen, scaledBuffer, generation)
                             }
                             cursor += count
                         }
@@ -727,6 +812,15 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
             }
 
             if (isCurrentGeneration(generation)) {
+                val activeLineForFlush = line
+                val activeStretcher = jflacStretcher
+                if (activeLineForFlush != null && activeStretcher != null) {
+                    val (tailBuf, tailLen) = activeStretcher.flush()
+                    if (tailLen > 0) {
+                        if (scaledBuffer.size < tailLen) scaledBuffer = ByteArray(tailLen)
+                        writePcmChunkWithVolume(activeLineForFlush, tailBuf, tailLen, scaledBuffer, generation)
+                    }
+                }
                 line?.drain()
                 return isCurrentGeneration(generation)
             }
@@ -762,11 +856,17 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
         seekBaseMs: Long,
         generation: Long,
     ): Job = scope.launch {
+        var lastLineUs = line.microsecondPosition
+        var audioPosMs = seekBaseMs.toDouble()
         while (isActive && isCurrentGeneration(generation)) {
             delay(POSITION_UPDATE_INTERVAL_MS)
             if (!isCurrentGeneration(generation)) break
-            if (!isPaused) {
-                val playedMs = seekBaseMs + (line.microsecondPosition / 1000L)
+            val nowLineUs = line.microsecondPosition
+            val deltaMs = ((nowLineUs - lastLineUs).coerceAtLeast(0L)) / 1000.0
+            lastLineUs = nowLineUs
+            if (!isPaused && deltaMs > 0.0) {
+                audioPosMs += deltaMs * currentSpeed.toDouble()
+                val playedMs = audioPosMs.toLong()
                 _playbackState.update { state ->
                     val clamped = if (state.durationMs > 0L) {
                         playedMs.coerceIn(0L, state.durationMs)
@@ -797,6 +897,21 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
             if (read > 0) skipped += read
         }
         return false
+    }
+
+    private fun writePcmChunkWithVolume(
+        line: SourceDataLine,
+        pcm: ByteArray,
+        length: Int,
+        scratchBuffer: ByteArray,
+        generation: Long,
+    ) {
+        val toWrite = if (usingHardwareGain) {
+            pcm
+        } else {
+            scalePcm16Le(pcm, length, currentVolume, scratchBuffer)
+        }
+        writeAllToLine(line, toWrite, length, generation)
     }
 
     private fun writeAllToLine(
@@ -860,7 +975,7 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
         }
     }
 
-    private fun scalePcm16Le(buffer: ByteArray, length: Int, gain: Float, out: ByteArray): ByteArray {
+    internal fun scalePcm16Le(buffer: ByteArray, length: Int, gain: Float, out: ByteArray): ByteArray {
         val g = gain.coerceIn(0f, 1f)
         if (g >= 0.999f) return buffer
         scalePcm16LeRange(buffer, 0, length, g, out)
@@ -1007,5 +1122,6 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
 
     companion object {
         private const val POSITION_UPDATE_INTERVAL_MS = 200L
+        private const val MAX_MAC_AFCONVERT_DURATION_MS = 3L * 60L * 60L * 1000L
     }
 }

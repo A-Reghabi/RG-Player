@@ -25,7 +25,9 @@ class QueueManager {
     private var lastContextTrackId: String? = null
     private val userQueue = mutableListOf<Track>()
     private val history = mutableListOf<Track>()
+    private val historyFromUserQueue = mutableListOf<Boolean>()
     private var currentTrack: Track? = null
+    private var currentFromUserQueue: Boolean = false
     private var context: PlaybackContext? = null
     private var shuffleEnabled: Boolean = false
     private var repeatMode: RepeatMode = RepeatMode.OFF
@@ -49,8 +51,12 @@ class QueueManager {
             currentContextIndex = startIndex
         }
 
-        currentTrack?.let { history.add(it) }
+        currentTrack?.let {
+            history.add(it)
+            historyFromUserQueue.add(currentFromUserQueue)
+        }
         currentTrack = selected
+        currentFromUserQueue = false
         lastContextTrackId = selected.id
         emitState()
         return selected
@@ -95,8 +101,12 @@ class QueueManager {
 
         val previous = currentTrack
         if (userQueue.isNotEmpty()) {
-            previous?.let { history.add(it) }
+            previous?.let {
+                history.add(it)
+                historyFromUserQueue.add(currentFromUserQueue)
+            }
             currentTrack = userQueue.removeAt(0)
+            currentFromUserQueue = true
             emitState()
             return currentTrack
         }
@@ -106,17 +116,25 @@ class QueueManager {
         val nextIdx = currentContextIndex + 1
         return when {
             nextIdx in orderedContextTracks.indices -> {
-                previous?.let { history.add(it) }
+                previous?.let {
+                    history.add(it)
+                    historyFromUserQueue.add(currentFromUserQueue)
+                }
                 currentContextIndex = nextIdx
                 currentTrack = orderedContextTracks[currentContextIndex]
+                currentFromUserQueue = false
                 lastContextTrackId = currentTrack?.id
                 emitState()
                 currentTrack
             }
             repeatMode == RepeatMode.ALL -> {
-                previous?.let { history.add(it) }
+                previous?.let {
+                    history.add(it)
+                    historyFromUserQueue.add(currentFromUserQueue)
+                }
                 currentContextIndex = 0
                 currentTrack = orderedContextTracks[0]
+                currentFromUserQueue = false
                 lastContextTrackId = currentTrack?.id
                 emitState()
                 currentTrack
@@ -128,18 +146,25 @@ class QueueManager {
     fun previousTrack(): Track? {
         if (history.isNotEmpty()) {
             val prev = history.removeAt(history.lastIndex)
+            val prevFromQueue = if (historyFromUserQueue.isNotEmpty()) {
+                historyFromUserQueue.removeAt(historyFromUserQueue.lastIndex)
+            } else {
+                false
+            }
             val idxInContext = orderedContextTracks.indexOfFirst { it.id == prev.id }
-            if (idxInContext >= 0) {
+            if (!prevFromQueue && idxInContext >= 0) {
                 currentContextIndex = idxInContext
                 lastContextTrackId = prev.id
             }
             currentTrack = prev
+            currentFromUserQueue = prevFromQueue
             emitState()
             return prev
         }
         if (orderedContextTracks.isNotEmpty() && currentContextIndex > 0) {
             currentContextIndex -= 1
             currentTrack = orderedContextTracks[currentContextIndex]
+            currentFromUserQueue = false
             lastContextTrackId = currentTrack?.id
             emitState()
             return currentTrack
@@ -149,13 +174,17 @@ class QueueManager {
 
     fun jumpToUserQueueItem(index: Int): Track? {
         if (index !in userQueue.indices) return null
-        currentTrack?.let { history.add(it) }
+        currentTrack?.let {
+            history.add(it)
+            historyFromUserQueue.add(currentFromUserQueue)
+        }
         val chosen = userQueue.removeAt(index)
         // Drop earlier queued items automatically when tapping deeper into Next in Queue
         repeat(index) {
             if (userQueue.isNotEmpty()) userQueue.removeAt(0)
         }
         currentTrack = chosen
+        currentFromUserQueue = true
         emitState()
         return chosen
     }
@@ -163,9 +192,13 @@ class QueueManager {
     fun jumpToContextUpcomingItem(offsetIndex: Int): Track? {
         val targetIndex = currentContextIndex + 1 + offsetIndex
         if (targetIndex !in orderedContextTracks.indices) return null
-        currentTrack?.let { history.add(it) }
+        currentTrack?.let {
+            history.add(it)
+            historyFromUserQueue.add(currentFromUserQueue)
+        }
         currentContextIndex = targetIndex
         currentTrack = orderedContextTracks[targetIndex]
+        currentFromUserQueue = false
         lastContextTrackId = currentTrack?.id
         emitState()
         return currentTrack
@@ -231,6 +264,7 @@ class QueueManager {
         _state.value = QueueState(
             currentTrack = currentTrack,
             context = context,
+            isCurrentTrackFromUserQueue = currentFromUserQueue,
             userQueue = userQueue.toList(),
             contextUpcoming = upcoming,
             history = history.takeLast(50),

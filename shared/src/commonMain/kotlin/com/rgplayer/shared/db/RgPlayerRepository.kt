@@ -176,6 +176,17 @@ class RgPlayerRepository(val db: SqlDatabase) {
         }
     }
 
+    fun markTrackIdsUnavailable(trackIds: Set<String>) {
+        if (trackIds.isEmpty()) return
+        db.transaction {
+            for (id in trackIds) {
+                if (id.isNotBlank()) {
+                    db.execute("UPDATE tracks SET is_available_locally = 0 WHERE id = ?", listOf(id))
+                }
+            }
+        }
+    }
+
     /**
      * Upserts a locally scanned track. Relinks by:
      * 1) contentHash / previousContentHash (survives moves, renames & cross-device sync)
@@ -349,7 +360,7 @@ class RgPlayerRepository(val db: SqlDatabase) {
             updatedAt = System.currentTimeMillis(),
         )
         saveTrack(updated)
-        if (hashChanged && newContentHash != null) {
+        if (hashChanged) {
             db.execute("UPDATE lyrics SET content_hash = ? WHERE track_id = ?", listOf(newContentHash, trackId))
         }
         return updated
@@ -754,6 +765,138 @@ class RgPlayerRepository(val db: SqlDatabase) {
     fun setSyncValue(key: String, value: String) {
         db.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES (?, ?)", listOf(key, value))
     }
+
+    // ---- Per-Playlist & Per-Folder Resume Points ----
+
+    fun saveContextResumePoint(point: ContextResumePoint) {
+        db.transaction {
+            val existingUpdatedAt = db.query(
+                "SELECT updated_at FROM context_resume_points WHERE context_key = ?",
+                listOf(point.contextKey),
+            ) { it.getLong("updated_at") ?: 0L }.firstOrNull()
+            if (existingUpdatedAt != null && point.updatedAt < existingUpdatedAt) {
+                return@transaction
+            }
+            db.execute(
+                """
+                INSERT OR REPLACE INTO context_resume_points (
+                    context_key, context_type, context_id, track_id,
+                    track_content_hash, track_relative_path, track_file_name, track_title,
+                    position_ms, updated_at, deleted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                listOf(
+                    point.contextKey,
+                    point.contextType.name,
+                    point.contextId,
+                    point.trackId,
+                    point.trackContentHash,
+                    point.trackRelativePath,
+                    point.trackFileName,
+                    point.trackTitle,
+                    point.positionMs.coerceAtLeast(0L),
+                    point.updatedAt,
+                    point.deletedAt,
+                ),
+            )
+        }
+    }
+
+    fun getContextResumePoint(contextKey: String): ContextResumePoint? =
+        db.query(
+            "SELECT * FROM context_resume_points WHERE context_key = ? AND deleted_at IS NULL",
+            listOf(contextKey),
+            ::mapContextResumePoint,
+        ).firstOrNull()
+
+    fun getContextResumePointRaw(contextKey: String): ContextResumePoint? =
+        db.query(
+            "SELECT * FROM context_resume_points WHERE context_key = ?",
+            listOf(contextKey),
+            ::mapContextResumePoint,
+        ).firstOrNull()
+
+    fun getAllContextResumePoints(includeDeleted: Boolean = false): List<ContextResumePoint> =
+        if (includeDeleted) {
+            db.query("SELECT * FROM context_resume_points ORDER BY updated_at DESC", mapper = ::mapContextResumePoint)
+        } else {
+            db.query(
+                "SELECT * FROM context_resume_points WHERE deleted_at IS NULL ORDER BY updated_at DESC",
+                mapper = ::mapContextResumePoint,
+            )
+        }
+
+    fun clearContextResumePoint(
+        contextKey: String,
+        contextType: PlaybackContextType = PlaybackContextType.PLAYLIST,
+        contextId: String = "",
+        clearedAt: Long = System.currentTimeMillis(),
+    ) {
+        db.transaction {
+            val existing = getContextResumePointRaw(contextKey)
+            val ts = maxOf(clearedAt, (existing?.updatedAt ?: 0L) + 1L)
+            if (existing != null) {
+                db.execute(
+                    "UPDATE context_resume_points SET position_ms = 0, updated_at = ?, deleted_at = ? WHERE context_key = ?",
+                    listOf(ts, ts, contextKey),
+                )
+            } else {
+                db.execute(
+                    """
+                    INSERT OR REPLACE INTO context_resume_points (
+                        context_key, context_type, context_id, track_id,
+                        track_content_hash, track_relative_path, track_file_name, track_title,
+                        position_ms, updated_at, deleted_at
+                    ) VALUES (?, ?, ?, '', '', '', '', '', 0, ?, ?)
+                    """.trimIndent(),
+                    listOf(contextKey, contextType.name, contextId, ts, ts),
+                )
+            }
+        }
+    }
+
+    // ---- User Profile (Synced with Google Drive & Portable Backups) ----
+
+    fun getUserProfile(): UserProfile {
+        val displayName = getSyncValue("profile_display_name").orEmpty()
+        val bio = getSyncValue("profile_bio").orEmpty()
+        val avatarPath = getSyncValue("profile_avatar_path")?.takeIf { it.isNotBlank() }
+        val avatarBase64 = getSyncValue("profile_avatar_base64")?.takeIf { it.isNotBlank() }
+        val updatedAt = getSyncValue("profile_updated_at")?.toLongOrNull() ?: 0L
+        return UserProfile(
+            displayName = displayName,
+            bio = bio,
+            avatarPath = avatarPath,
+            avatarBase64 = avatarBase64,
+            updatedAt = updatedAt,
+        )
+    }
+
+    fun saveUserProfile(profile: UserProfile) {
+        db.transaction {
+            setSyncValue("profile_display_name", profile.displayName.trim())
+            setSyncValue("profile_bio", profile.bio.trim())
+            setSyncValue("profile_avatar_path", profile.avatarPath.orEmpty())
+            setSyncValue("profile_avatar_base64", profile.avatarBase64.orEmpty())
+            setSyncValue("profile_updated_at", profile.updatedAt.toString())
+        }
+    }
+
+    private fun mapContextResumePoint(row: SqlRow): ContextResumePoint = ContextResumePoint(
+        contextKey = row.getString("context_key") ?: "",
+        contextType = runCatching {
+            PlaybackContextType.valueOf(row.getString("context_type") ?: "PLAYLIST")
+        }.getOrDefault(PlaybackContextType.PLAYLIST),
+        contextId = row.getString("context_id") ?: "",
+        trackId = row.getString("track_id") ?: "",
+        trackContentHash = row.getString("track_content_hash") ?: "",
+        trackRelativePath = row.getString("track_relative_path") ?: "",
+        trackFileName = row.getString("track_file_name") ?: "",
+        trackTitle = row.getString("track_title") ?: "",
+        positionMs = row.getLong("position_ms") ?: 0L,
+        updatedAt = row.getLong("updated_at") ?: 0L,
+        deletedAt = row.getLong("deleted_at"),
+    )
 
     // ---- Sorting Helpers (Unicode & Persian aware) ----
 

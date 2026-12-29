@@ -7,6 +7,7 @@ import java.sql.ResultSet
 
 class DesktopSqlDatabase(override val dbPath: String) : SqlDatabase {
     private val connection: Connection
+    private var transactionDepth: Int = 0
 
     init {
         File(dbPath).parentFile?.mkdirs()
@@ -47,8 +48,30 @@ class DesktopSqlDatabase(override val dbPath: String) : SqlDatabase {
 
     @Synchronized
     override fun <T> transaction(block: () -> T): T {
+        if (transactionDepth > 0) {
+            val spName = "rgp_sp_${transactionDepth}"
+            transactionDepth++
+            connection.createStatement().use { it.execute("SAVEPOINT $spName") }
+            return try {
+                val result = block()
+                connection.createStatement().use { it.execute("RELEASE SAVEPOINT $spName") }
+                result
+            } catch (t: Throwable) {
+                runCatching {
+                    connection.createStatement().use {
+                        it.execute("ROLLBACK TO SAVEPOINT $spName")
+                        it.execute("RELEASE SAVEPOINT $spName")
+                    }
+                }
+                throw t
+            } finally {
+                transactionDepth--
+            }
+        }
+
         val prevAutoCommit = connection.autoCommit
         connection.autoCommit = false
+        transactionDepth = 1
         return try {
             val result = block()
             connection.commit()
@@ -57,6 +80,7 @@ class DesktopSqlDatabase(override val dbPath: String) : SqlDatabase {
             runCatching { connection.rollback() }
             throw t
         } finally {
+            transactionDepth = 0
             connection.autoCommit = prevAutoCommit
         }
     }
